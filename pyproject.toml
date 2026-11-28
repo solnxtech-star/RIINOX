@@ -234,4 +234,6 @@ dependencies = [
     "django-cloudinary-storage>=0.3.0",
     "cryptography>=45.0.7",
     "google-auth>=2.40,<3",
+    "onnxruntime>=1.20,<2",
+    "pgvector>=0.3,<0.5",
 ]

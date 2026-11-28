@@ -76,6 +76,17 @@ class CustomJWTAuthentication(JWTAuthentication):
 
         if not user.is_active:
             raise AuthenticationFailed(_("User is inactive"), code="user_inactive")
+
+        # The token must belong to a session that is still signed in (users.sessions):
+        # logout, "log out everywhere", a password change or 20 idle minutes end it at once,
+        # even while this access token hasn't expired. Tokens issued before sessions
+        # existed have no session id and are refused: sign in again.
+        from core.applications.users.session_tokens import SESSION_CLAIM
+        from core.applications.users.sessions import SessionEnded
+        from core.applications.users.sessions import touch_session
+
+        if not touch_session(validated_token.get(SESSION_CLAIM), user.pk):
+            raise SessionEnded
         # Check for 'timezone' header
         # if hasattr(request, "is_websocket") and request.is_websocket:
         #     if isinstance(request.headers, dict):

@@ -91,8 +91,9 @@ def catalog_unit_price(product: Any, unit_name: str, multiplier: Decimal) -> Dec
         conversion = next((c for c in product.unit_conversions.all() if c.unit_name == unit_name), None)
     else:
         conversion = product.unit_conversions.filter(unit_name=unit_name).first()
-    if conversion is not None and conversion.price_override is not None:
-        return conversion.price_override
+    if conversion is not None:
+        conversion.product = product  # no extra query; same instance the line is priced from
+        return conversion.effective_price  # the one pricing rule for converted units
     if base is None:
         return None
     return (Decimal(str(base)) * multiplier).quantize(CENT, rounding=ROUND_HALF_UP)

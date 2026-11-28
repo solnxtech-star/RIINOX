@@ -18,7 +18,9 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
-from rest_framework_simplejwt.tokens import AccessToken
+from core.applications.users.session_tokens import SESSION_CLAIM
+from core.applications.users.session_tokens import SessionAccessToken
+from core.applications.users.sessions import touch_session
 
 
 @database_sync_to_async
@@ -26,7 +28,7 @@ def _user_from_token(raw: str | None):
     if not raw:
         return AnonymousUser(), None
     try:
-        token = AccessToken(raw)
+        token = SessionAccessToken(raw)
     except TokenError:
         return AnonymousUser(), None
     user = (
@@ -34,7 +36,10 @@ def _user_from_token(raw: str | None):
         .objects.filter(**{api_settings.USER_ID_FIELD: token.get(api_settings.USER_ID_CLAIM)}, is_active=True)
         .first()
     )
-    return (user or AnonymousUser()), token.get("exp")
+    # Same rule as the API: the token's session must still be signed in.
+    if user is None or not touch_session(token.get(SESSION_CLAIM), user.pk):
+        return AnonymousUser(), None
+    return user, token.get("exp")
 
 
 class JWTQueryAuthMiddleware(BaseMiddleware):

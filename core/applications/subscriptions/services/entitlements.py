@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -109,7 +110,14 @@ def _valid_until(subscription: Subscription) -> datetime | None:
 # Snapshot cache
 # --------------------------------------------------------------------------- #
 def _key(organization_id: object) -> str:
-    return f"billing:entitlements:v{CACHE_VERSION}:{organization_id}"
+    # One key per organization whatever form the id arrives in (UUID object, dashed
+    # string, or the 32-char hex a freshly created row carries). Otherwise a snapshot
+    # cached under one form survives an invalidation made with the other.
+    try:
+        normalized = str(uuid.UUID(str(organization_id)))
+    except ValueError:
+        normalized = str(organization_id)
+    return f"billing:entitlements:v{CACHE_VERSION}:{normalized}"
 
 
 def _cache_get(organization_id: object) -> Entitlements | None:
@@ -142,6 +150,25 @@ def invalidate_entitlements(organization_id: object) -> None:
 def invalidate_on_commit(organization_id: object) -> None:
     """Drop the snapshot only once the change is durable, so readers never re-cache stale data."""
     transaction.on_commit(lambda: invalidate_entitlements(organization_id))
+
+
+def invalidate_plan_on_commit(plan_id: object) -> None:
+    """
+    A plan's limits or features changed (usually in the admin): drop the cached
+    snapshot of every organization on it, so the change applies at once instead of
+    after the cache TTL.
+    """
+
+    def _drop() -> None:
+        organization_ids = Subscription.objects.filter(plan_id=plan_id).values_list("organization_id", flat=True)
+        keys = [_key(organization_id) for organization_id in organization_ids.iterator()]
+        try:
+            for start in range(0, len(keys), 500):
+                cache.delete_many(keys[start : start + 500])
+        except Exception:  # a cache outage must not break the admin save; TTL still applies
+            logger.warning("entitlements.plan_invalidation_failed", extra={"plan_id": str(plan_id)})
+
+    transaction.on_commit(_drop)
 
 
 def _load(organization_id: str, now: datetime) -> Entitlements | None:

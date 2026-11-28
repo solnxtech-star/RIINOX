@@ -93,6 +93,10 @@ billing_schema = extend_schema_view(
             "* Changing from a paid plan credits the unused part of the current period.\n"
             "* Send an `idempotency_key` (or `Idempotency-Key` header) per attempt: repeating it "
             "returns the same checkout instead of charging twice.\n"
+            "* **Only one payable link at a time.** Asking again for the same plan and interval within 30 "
+            "minutes returns the same link (a double-click or a second tab is safe, even without a key). "
+            "Choosing a different plan or interval closes the older unpaid link; if someone pays a closed "
+            "link anyway, no plan is granted for it and the billing team is alerted to refund it.\n"
             "* `callback_url` must be an allowed HTTPS host (`400 INVALID_CALLBACK_URL`).\n\n"
             "Errors: `PLAN_NOT_AVAILABLE`, `PLAN_IS_FREE`, `PLAN_PRICE_NOT_FOUND`, "
             "`UNSUPPORTED_CURRENCY`, `PLAN_CHANGE_NOT_ALLOWED` (e.g. already on it), "
@@ -110,7 +114,8 @@ billing_schema = extend_schema_view(
             "Stops renewal: the paid plan stays active until `current_period_end`, then the "
             "organization drops to read-only unless it moves to Free. Undo with `resume`. "
             "Optional body `{\"reason\": \"...\"}` is kept in the subscription history. "
-            "`409 SUBSCRIPTION_INVALID_STATE` when there is no active paid plan.\n\n" + MANAGE
+            "`409 SUBSCRIPTION_INVALID_STATE` when there is no active paid plan. Cancel, resume, "
+            "switch-to-free and default-payment-method share a limit of 20 requests a minute (`429`).\n\n" + MANAGE
         ),
         parameters=[ORGANIZATION_PATH_PARAM],
         request=None,
@@ -151,8 +156,14 @@ webhook_schema = extend_schema(
     description=(
         "**Not for the frontend.** Configure this URL in the provider's dashboard, e.g. "
         "`https://<api-host>/api/billing/webhooks/paystack/`. Authenticated by the provider's "
-        "signature: invalid signature 401, unknown provider 404, otherwise 200."
+        "signature: invalid signature 401, unknown provider 404, otherwise 200. With "
+        "`BILLING_WEBHOOK_ALLOWED_IPS` set, calls from any other IP are refused with 403 before "
+        "anything is stored. Redeliveries are recognised and applied once; once settled, the stored "
+        "body keeps only redacted card and customer details."
     ),
     request=OpenApiTypes.OBJECT,
-    responses={200: OpenApiResponse(description="Accepted, duplicate or ignored."), 401: None, 404: None},
+    responses={
+        200: OpenApiResponse(description="Accepted, duplicate or ignored."),
+        401: None, 403: OpenApiResponse(description="Source IP not allowed."), 404: None,
+    },
 )

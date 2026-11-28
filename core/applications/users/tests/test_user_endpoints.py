@@ -152,13 +152,16 @@ class SessionTests(UserEndpointTestBase):
     def _auth(self, access):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {access}")
 
-    def test_refresh_rotates_and_old_refresh_dies(self):
+    def test_refresh_rotates_and_a_second_tab_gets_the_same_pair(self):
         tokens = self._login().json()
         first = self.client.post("/api/auth/jwt/refresh/", {"refresh": tokens["refresh"]}, format="json")
         self.assertEqual(first.status_code, 200, first.content)
-        self.assertIn("refresh", first.json())
+        self.assertNotEqual(first.json()["refresh"], tokens["refresh"])
+        # Another tab refreshing with the same old token within the grace window (users/tests/test_sessions.py
+        # covers what happens after it).
         again = self.client.post("/api/auth/jwt/refresh/", {"refresh": tokens["refresh"]}, format="json")
-        self.assertEqual(again.status_code, 401)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json(), first.json())
 
     def test_logout_this_device(self):
         tokens = self._login().json()

@@ -92,8 +92,6 @@ THIRD_PARTY_APPS = [
     "django_celery_beat",
     "rest_framework",
     "rest_framework.authtoken",
-    # Revocable refresh tokens: logout, logout everywhere, password change (users.sessions).
-    "rest_framework_simplejwt.token_blacklist",
     "corsheaders",
     "drf_spectacular",
     "django_countries",
@@ -306,6 +304,13 @@ if USE_TZ:
     CELERY_TIMEZONE = TIME_ZONE
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#std:setting-broker_url
 CELERY_BROKER_URL = REDIS_URL
+# No Celery worker running yet? Set CELERY_TASK_ALWAYS_EAGER=true: background jobs (e.g. indexing
+# a product photo for search by photo) then run inside the request instead of waiting in Redis
+# for a worker that doesn't exist. Turn it off once a worker runs. Scheduled jobs (beat:
+# billing renewals, cart expiry, ...) still need a beat process or a cron job either way.
+CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)
+# A failing job must never fail the user's request when it runs inline.
+CELERY_TASK_EAGER_PROPAGATES = False
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#redis-backend-use-ssl
 CELERY_BROKER_USE_SSL = {"ssl_cert_reqs": ssl.CERT_NONE} if REDIS_SSL else None
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#std:setting-result_backend
@@ -385,6 +390,10 @@ REST_FRAMEWORK = {
         "auth_code_verify": "10/min",
         # Each checkout creates a provider session; legitimate use is a handful.
         "billing_checkout": "10/min",
+        # Cancel, resume, switch to Free, change the default card.
+        "billing_manage": "20/min",
+        # Search by photo runs the image model in the request: per user.
+        "image_search": "30/min",
         # Per source IP: providers deliver in bursts, forged traffic is refused at
         # signature check but still costs a request.
         "billing_webhook": "600/min",
@@ -518,17 +527,27 @@ PERMISSIONS = {
 }
 
 # JSON Web Token authentication
-# Access tokens are short-lived and can't be revoked; refresh tokens are revocable
-# (blacklist) and rotate: every refresh returns a NEW refresh token and the old one
-# stops working, so a stolen refresh token is caught the moment both sides use it.
+# Sign-in sessions (core.applications.users.sessions). Every login opens a server-side
+# session in the cache (Redis): requests check it, refresh tokens rotate against it, and
+# logout / password change / reuse of a stolen refresh token end it at once. Access
+# tokens are short and carry the session id; refresh tokens last at most
+# REFRESH_TOKEN_LIFETIME (the session's maximum age), and a session idle for
+# SESSION_IDLE_TIMEOUT_MINUTES ends. Redis must persist to disk (AOF/RDB) and must not
+# evict these keys (maxmemory-policy noeviction or volatile-*), or users get signed out.
 SIMPLE_JWT = {
     "AUTH_HEADER_TYPES": ("Bearer",),
-    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=env.int("JWT_ACCESS_TOKEN_MINUTES", default=60)),
-    "REFRESH_TOKEN_LIFETIME": timedelta(days=env.int("JWT_REFRESH_TOKEN_DAYS", default=30)),
-    "ROTATE_REFRESH_TOKENS": True,
-    "BLACKLIST_AFTER_ROTATION": True,
+    "ACCESS_TOKEN_LIFETIME": timedelta(minutes=env.int("JWT_ACCESS_TOKEN_MINUTES", default=15)),
+    "REFRESH_TOKEN_LIFETIME": timedelta(days=env.int("SESSION_MAX_AGE_DAYS", default=30)),
+    "AUTH_TOKEN_CLASSES": ("core.applications.users.session_tokens.SessionAccessToken",),
     "TOKEN_OBTAIN_SERIALIZER": "core.applications.users.api.serializers.user_serializers.CustomTokenObtainPairSerializer",
+    "TOKEN_REFRESH_SERIALIZER": "core.applications.users.api.serializers.user_serializers.SessionRefreshSerializer",
+    "TOKEN_VERIFY_SERIALIZER": "core.applications.users.api.serializers.user_serializers.SessionVerifySerializer",
 }
+SESSION_IDLE_TIMEOUT_MINUTES = env.int("SESSION_IDLE_TIMEOUT_MINUTES", default=20)
+# Two tabs refreshing at once: the second gets the first's new tokens within this window.
+SESSION_REFRESH_GRACE_SECONDS = env.int("SESSION_REFRESH_GRACE_SECONDS", default=30)
+# Activity is recorded at most this often per session (one cache write a minute, not per request).
+SESSION_TOUCH_INTERVAL_SECONDS = env.int("SESSION_TOUCH_INTERVAL_SECONDS", default=60)
 
 
 FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:3000")
@@ -594,6 +613,14 @@ PAYSTACK_SECRET_KEY = env("PAYSTACK_SECRET_KEY", default="")
 # True: a verified webhook is settled right after the request commits. False:
 # only the `billing.process_webhook_backlog` task settles it (higher throughput).
 BILLING_WEBHOOK_PROCESS_INLINE = env.bool("BILLING_WEBHOOK_PROCESS_INLINE", default=True)
+# Optional second check on webhooks, after the HMAC signature: only accept them from
+# these source IPs (Paystack publishes theirs: 52.31.139.75, 52.49.173.169,
+# 52.214.14.220). Empty = off. The client IP is read through REST_FRAMEWORK
+# NUM_PROXIES, so set that to the number of proxies in front of the app first.
+BILLING_WEBHOOK_ALLOWED_IPS = env.list("BILLING_WEBHOOK_ALLOWED_IPS", default=[])
+# Who gets "money moved but the books don't add up" alerts (refunds needed).
+# Empty = the site ADMINS.
+BILLING_ALERT_EMAILS = env.list("BILLING_ALERT_EMAILS", default=[])
 
 # ------------------------------------------------------------------------------
 # Billing background jobs (core.applications.subscriptions.tasks). Synced into
@@ -611,6 +638,8 @@ CELERY_BEAT_SCHEDULE = {
     "notifications-expiring-batches": {"task": "notifications.scan_expiring_batches", "schedule": 6 * 60 * 60},
     "notifications-overdue-invoices": {"task": "notifications.scan_overdue_invoices", "schedule": 6 * 60 * 60},
     "sales-expire-idle-carts": {"task": "sales.expire_idle_carts", "schedule": 6 * 60 * 60},
+    # Search by photo: index any product photo whose upload job failed for good.
+    "products-index-missing-images": {"task": "products.index_missing_images", "schedule": 60 * 60},
 }
 
 # Point-of-sale carts: open carts idle this long are abandoned; abandoned carts are
@@ -634,3 +663,15 @@ CHANNEL_LAYERS = {
 # Notification emails: "thread" = sent from the web process (no Celery worker needed),
 # "celery" = queued to a worker (retries), "sync" = inline. See notification/mailer.py.
 NOTIFICATION_EMAIL_MODE = env("NOTIFICATION_EMAIL_MODE", default="thread")
+
+# ------------------------------------------------------------------------------
+# Search by photo (core.applications.products.image_search): an open-source model
+# (MobileNetV2, ONNX) run on our own CPUs. Downloaded and checksum-verified on first use,
+# or at deploy with `manage.py fetch_image_model`. Vectors live in PostgreSQL (pgvector).
+# ------------------------------------------------------------------------------
+IMAGE_SEARCH_MODEL_PATH = env("IMAGE_SEARCH_MODEL_PATH", default=str(BASE_DIR / "var" / "models" / "mobilenetv2-12.onnx"))
+IMAGE_SEARCH_EMBEDDER = "core.applications.products.image_search.OnnxEmbedder"
+# Index each new product photo in the background right after upload.
+IMAGE_SEARCH_AUTO_INDEX = env.bool("IMAGE_SEARCH_AUTO_INDEX", default=True)
+# CPU threads per model run. 1 suits many concurrent requests; raise for a dedicated worker.
+IMAGE_SEARCH_THREADS = env.int("IMAGE_SEARCH_THREADS", default=1)

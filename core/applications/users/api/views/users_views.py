@@ -41,8 +41,11 @@ from core.applications.users.api.schemas.users import user_viewset_schema
 from core.applications.users.api.serializers.user_serializers import UserSerializer
 from core.applications.users.auth_utils import build_auth_payload
 from core.applications.users.models import User
+from core.applications.users.session_tokens import SESSION_CLAIM
+from core.applications.users.sessions import end_session
+from core.applications.users.sessions import end_session_of_refresh_token
+from core.applications.users.sessions import list_sessions
 from core.applications.users.sessions import revoke_all_sessions
-from core.applications.users.sessions import revoke_refresh_token
 from core.applications.users.token import default_token_generator
 from core.helper.custom_exceptions import CustomError
 
@@ -529,7 +532,7 @@ class UserViewSet(ModelViewSet):
             to = [get_user_email(user)]
             settings.EMAIL.confirmation(self.request, context).send(to)
 
-        data = build_auth_payload(user, CustomTokenObtainPairSerializer)
+        data = build_auth_payload(user, request=request)
         return Response(data, status=status.HTTP_200_OK)
 
     @action(["post"], detail=False)
@@ -648,20 +651,44 @@ class UserViewSet(ModelViewSet):
     @action(["get", "post"], detail=False, authentication_classes=[CustomJWTAuthentication])
     def logout(self, request, *args, **kwargs):
         """
-        POST {"refresh": "..."} revokes that refresh token (this device);
-        POST {"all": true} revokes every session of the user (all devices).
-        GET is the old form: it revokes nothing (kept so existing clients don't break).
+        Ends sessions (users.sessions); the effect is immediate, access token included.
+        * no body (POST or GET): this device, the session of the access token used;
+        * {"refresh": "..."}: the device holding that refresh token (must be the user's own);
+        * {"all": true}: every device.
         """
-        if request.method == "POST":
-            if request.data.get("all") in (True, "true", "1", 1):
-                revoke_all_sessions(request.user)
-            elif request.data.get("refresh"):
-                revoke_refresh_token(request.user, request.data["refresh"])
-            else:
-                raise CustomError.BadRequest({"refresh": "Send the refresh token, or all=true."})
+        data = request.data if request.method == "POST" else {}
+        if data.get("all") in (True, "true", "1", 1):
+            revoke_all_sessions(request.user)
+        elif data.get("refresh"):
+            end_session_of_refresh_token(request.user, data["refresh"])
+        elif current := _current_session_id(request):
+            end_session(current, request.user.pk)
         if settings.TOKEN_MODEL:
             settings.TOKEN_MODEL.objects.filter(user=request.user).delete()
         user_logged_out.send(sender=request.user.__class__, request=request, user=request.user)
         if settings.CREATE_SESSION_ON_LOGIN:
             logout(request)
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(["get"], detail=False, url_path="sessions", authentication_classes=[CustomJWTAuthentication])
+    def sessions(self, request, *args, **kwargs):
+        """The signed-in devices of the current user, most recently active first."""
+        return Response(list_sessions(request.user, current_sid=_current_session_id(request)))
+
+    @action(
+        ["delete"], detail=False, url_path=r"sessions/(?P<session_id>[A-Za-z0-9_-]{8,64})",
+        authentication_classes=[CustomJWTAuthentication],
+    )
+    def end_device_session(self, request, session_id=None, *args, **kwargs):
+        """Sign one of the user's own devices out."""
+        owned = {s["id"] for s in list_sessions(request.user)}
+        if session_id not in owned:
+            raise NotFound("Session not found.")
+        end_session(session_id, request.user.pk)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+def _current_session_id(request) -> str | None:
+    """The session of the access token this request was made with."""
+    token = getattr(request, "auth", None)
+    return token.get(SESSION_CLAIM) if token is not None else None

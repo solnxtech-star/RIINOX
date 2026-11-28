@@ -59,6 +59,11 @@ def receive_webhook(
     try:
         actionable = provider.parse_event(envelope.payload) is not None
     except MalformedProviderPayloadError as exc:
+        # Never processed again, so store only the redacted body.
+        envelope = type(envelope)(
+            event_id=envelope.event_id, event_type=envelope.event_type,
+            payload=_redacted(provider_name, envelope.payload),
+        )
         _store(provider_name, envelope, Status.FAILED, attempts=MAX_ATTEMPTS, error=f"Malformed: {exc}")
         return ReceiptStatus.ACCEPTED
     if not actionable:
@@ -118,8 +123,21 @@ def process_webhook_event(event_id: Any, *, now: datetime | None = None) -> None
         except Exception as exc:
             event.status, event.last_error = Status.FAILED, f"{exc.__class__.__name__}: {exc}"[:1000]
             logger.exception("billing.webhook_settlement_failed event=%s", event.pk)
+        finished = event.status in (Status.PROCESSED, Status.IGNORED) or event.attempts + 1 >= MAX_ATTEMPTS
+        if finished:
+            # Nothing will read the raw body again: keep only the redacted copy, so saved-card
+            # tokens and customer details don't sit in the events table forever.
+            event.payload = _redacted(event.provider, event.payload)
         event.attempts = F("attempts") + 1 if event.attempts < MAX_ATTEMPTS else event.attempts
         event.save()
+
+
+def _redacted(provider_name: str, payload: Any) -> Any:
+    try:
+        return get_provider(provider_name).redact(payload) if isinstance(payload, dict) else {}
+    except Exception:  # never keep a secret because redaction failed: drop the body instead
+        logger.exception("billing.webhook_redaction_failed provider=%s", provider_name)
+        return {}
 
 
 def process_webhook_backlog(*, limit: int = 100, now: datetime | None = None) -> int:

@@ -228,10 +228,47 @@ def _unexpected_error_response(exc: Exception, context: dict) -> Response:
     return Response(body, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+def _manages_own_transactions(context: dict) -> bool:
+    """
+    True for views marked ``transaction.non_atomic_requests`` (billing): they commit in
+    their own short transactions, so an error must not mark an OUTER transaction they
+    don't own (a caller's, or a test's) for rollback.
+    """
+    request = context.get("request")
+    match = getattr(getattr(request, "_request", request), "resolver_match", None)
+    func = getattr(match, "func", None)
+    return bool(getattr(func, "_non_atomic_requests", None))
+
+
+def _rollback(context: dict) -> None:
+    if not _manages_own_transactions(context):
+        set_rollback()
+
+
 def api_exception_handler(exc: Exception, context: dict) -> Response:
     """One error shape for everything: ``{"code", "detail", ...}``."""
+    if _manages_own_transactions(context):
+        # DRF's own handler calls set_rollback() unconditionally; keep it off
+        # transactions this view doesn't own.
+        saved = {alias: conn.needs_rollback for alias, conn in _atomic_connections()}
+        try:
+            return _handle(exc, context)
+        finally:
+            for alias, conn in _atomic_connections():
+                if alias in saved:
+                    conn.needs_rollback = saved[alias]
+    return _handle(exc, context)
+
+
+def _atomic_connections():
+    from django.db import connections
+
+    return [(conn.alias, conn) for conn in connections.all(initialized_only=True) if conn.in_atomic_block]
+
+
+def _handle(exc: Exception, context: dict) -> Response:
     if isinstance(exc, BusinessRuleError):
-        set_rollback()
+        _rollback(context)
         payload = {**exc.extra, "code": exc.code, "detail": exc.message}
         if "detail" in exc.extra and isinstance(exc.extra["detail"], (dict, list)):
             payload["errors"] = exc.extra["detail"]

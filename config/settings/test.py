@@ -63,3 +63,6 @@ CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}
 
 # Send notification emails inline so tests can assert on mail.outbox.
 NOTIFICATION_EMAIL_MODE = "sync"
+
+# Search by photo: a tiny colour-histogram stand-in, so tests never download the real model.
+IMAGE_SEARCH_EMBEDDER = "core.applications.products.tests.fake_embedder.ColourHistogramEmbedder"

@@ -373,20 +373,46 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                         detail="Login failed. Please check your email and password and try again.",  # noqa: E501
                     )
 
-        data = super().validate(attrs)
-        refresh = self.get_token(self.user)
-        data["refresh"] = str(refresh)
-        data["access"] = str(refresh.access_token)
-        data["setup_info"] = None
-        data["registration_complete"] = None
-        data["setup_info"] = UserSerializer.Info(instance=self.user).data
-        data["registration_complete"] = all([self.user.is_active])
-        if api_settings.UPDATE_LAST_LOGIN:
-            update_last_login(None, self.user)
-        if not self.user.is_superuser:
-            user_logged_in.send(
-                sender=self.user.__class__,
-                token=data["access"],
-                user=self.user,
+        if not api_settings.USER_AUTHENTICATION_RULE(self.user):
+            raise AuthenticationFailed(
+                detail="Login failed. Please check your email and password and try again.",
             )
-        return data
+        # A new server-side session for this device (users.sessions), same response as before.
+        from core.applications.users.auth_utils import build_auth_payload
+
+        return build_auth_payload(self.user, request=self.context.get("request"))
+
+
+class SessionRefreshSerializer(serializers.Serializer):
+    """POST /api/auth/jwt/refresh/: a new access AND refresh token (store both; the old refresh stops working)."""
+
+    refresh = serializers.CharField()
+    access = serializers.CharField(read_only=True)
+
+    def validate(self, attrs):
+        from core.applications.users.sessions import refresh_session
+
+        tokens = refresh_session(attrs["refresh"], self.context.get("request"))
+        return {"access": tokens.access, "refresh": tokens.refresh}
+
+
+class SessionVerifySerializer(serializers.Serializer):
+    """POST /api/auth/jwt/verify/: valid signature AND the session is still signed in."""
+
+    token = serializers.CharField()
+
+    def validate(self, attrs):
+        from rest_framework_simplejwt.exceptions import TokenError
+        from rest_framework_simplejwt.tokens import UntypedToken
+
+        from core.applications.users.session_tokens import SESSION_CLAIM
+        from core.applications.users.sessions import SessionEnded
+        from core.applications.users.sessions import session_is_alive
+
+        try:
+            token = UntypedToken(attrs["token"])
+        except TokenError as exc:
+            raise SessionEnded("This token isn't valid.") from exc
+        if not session_is_alive(token.get(SESSION_CLAIM), token.get(api_settings.USER_ID_CLAIM)):
+            raise SessionEnded
+        return {}

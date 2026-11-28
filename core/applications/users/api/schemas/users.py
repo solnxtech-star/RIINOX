@@ -12,8 +12,10 @@ Behaviour notes the frontend needs (all verified against the code):
   5 wrong tries (request a new one). Sending and checking codes is rate limited
   per IP (429).
 * Signing in returns JWTs (`/api/auth/jwt/login/` or `/api/auth/google/`); send
-  `Authorization: Bearer <access>`. Access tokens last 60 minutes; refreshing
-  returns a NEW refresh token every time (store it; the old one stops working).
+  `Authorization: Bearer <access>`. Every sign-in is a server-side session
+  (users.sessions): access tokens last 15 minutes; refreshing returns a NEW
+  refresh token every time (store it; the old one stops working); a session idle
+  for 20 minutes, or signed out, ends at once (401 SESSION_ENDED: sign in again).
 """
 
 from __future__ import annotations
@@ -161,7 +163,7 @@ user_viewset_schema = extend_schema_view(
             + _CODE_NOTE + "\n\n"
             "* `new_password` must pass the password rules; `re_new_password` must match.\n"
             "* The user is **not** signed in by this call: send them to login with the new password.\n"
-            "* **Every existing session is logged out** (all refresh tokens revoked), so whoever had the account "
+            "* **Every session is signed out immediately**, on every device, so whoever had the account "
             "is locked out.\n\n"
             "No authentication needed."
         ),
@@ -232,8 +234,7 @@ user_viewset_schema = extend_schema_view(
         summary="Change my password",
         description=(
             "For a signed-in user who knows their current password. Emails a \"password changed\" notice.\n\n"
-            "* **All sessions are logged out**, including this one: refresh tokens stop working, and the current "
-            "access token works until it expires (at most 60 minutes). Send the user to login again.\n"
+            "* **All sessions are signed out immediately**, including this one. Send the user to login again.\n"
             "* Wrong `current_password`: `400`.\n"
             "* `new_password` must pass the password rules; `re_new_password` must match.\n"
             "* Google-only users have no current password: use \"Forgot password\" instead."
@@ -334,14 +335,14 @@ user_viewset_schema = extend_schema_view(
         extend_schema(
             methods=["POST"],
             tags=AUTH,
-            summary="Log out (this device or everywhere)",
+            summary="Log out (this device, another device, or everywhere)",
             description=(
-                "Revokes the session; then **delete the stored `access` and `refresh` tokens** in the app.\n\n"
-                "* `{\"refresh\": \"<refresh token>\"}`: logs out this device (that refresh token stops working).\n"
+                "Ends the session **immediately**: its access and refresh tokens stop working at once. Then "
+                "delete the stored tokens in the app.\n\n"
+                "* No body: logs out **this device** (the session of the access token used).\n"
+                "* `{\"refresh\": \"<refresh token>\"}`: logs out the device holding that refresh token.\n"
                 "* `{\"all\": true}`: logs out **every device** of this user.\n\n"
-                "Access tokens can't be revoked: one already issued keeps working until it expires (at most 60 "
-                "minutes), which is why the app must also delete it. Logging out twice is fine.\n\n"
-                "Needs `Authorization: Bearer <access>`."
+                "Logging out twice is fine. Needs `Authorization: Bearer <access>`."
             ),
             request=inline_serializer(
                 name="LogoutRequest",
@@ -351,21 +352,49 @@ user_viewset_schema = extend_schema_view(
                 },
             ),
             examples=[
-                OpenApiExample("This device", request_only=True, value={"refresh": "eyJ..."}),
+                OpenApiExample("This device", request_only=True, value={}),
                 OpenApiExample("Everywhere", request_only=True, value={"all": True}),
             ],
             responses={
                 204: _NO_CONTENT,
-                400: OpenApiResponse(description="No `refresh`/`all`, or a refresh token that isn't valid or yours."),
+                400: OpenApiResponse(description="A refresh token that belongs to another account."),
+                401: OpenApiResponse(description="`SESSION_ENDED`: already signed out."),
             },
         ),
         extend_schema(
             methods=["GET"],
             tags=AUTH,
-            summary="Log out (old form)",
-            description="Revokes nothing. Kept for old clients; use `POST` with the refresh token.",
+            summary="Log out this device (old form)",
+            description="Same as `POST` with no body. Kept for old clients.",
             deprecated=True,
             responses={204: _NO_CONTENT},
         ),
     ],
+    sessions=extend_schema(
+        tags=USER,
+        summary="My signed-in devices",
+        description=(
+            "Every device where this user is signed in, most recently active first, for a \"Your devices\" "
+            "screen. `current` marks this device. Sessions end after 20 idle minutes or at sign-out, and "
+            "then disappear from this list. Sign one out with `DELETE /api/users/sessions/{id}/`."
+        ),
+        responses={200: inline_serializer(
+            name="SignedInDevice",
+            many=True,
+            fields={
+                "id": serializers.CharField(),
+                "current": serializers.BooleanField(),
+                "ip": serializers.CharField(),
+                "user_agent": serializers.CharField(),
+                "signed_in_at": serializers.FloatField(help_text="Unix time."),
+                "last_active_at": serializers.FloatField(help_text="Unix time."),
+            },
+        )},
+    ),
+    end_device_session=extend_schema(
+        tags=USER,
+        summary="Sign one of my devices out",
+        description="Ends that session immediately. Only the user's own sessions (`404` otherwise).",
+        responses={204: _NO_CONTENT, 404: OpenApiResponse(description="No such session of yours.")},
+    ),
 )

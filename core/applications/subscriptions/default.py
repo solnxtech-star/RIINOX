@@ -58,6 +58,10 @@ FEATURES: Final = (
         "Branded invoice and receipt templates."
     ),
     FeatureSpec(
+        FeatureCode.CUSTOM_DOCUMENT_NUMBERING, "Custom document numbering",
+        "Your own invoice and receipt number format (prefix, padding, starting number)."
+    ),
+    FeatureSpec(
         FeatureCode.INTEGRATIONS, "Integrations", "Connect third-party services."
     ),
     FeatureSpec(

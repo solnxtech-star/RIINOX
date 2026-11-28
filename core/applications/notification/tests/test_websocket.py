@@ -12,7 +12,6 @@ from asgiref.sync import sync_to_async
 from channels.testing import WebsocketCommunicator
 from django.core.cache import cache
 from django.test import TransactionTestCase
-from rest_framework_simplejwt.tokens import AccessToken
 
 from config.asgi import application
 from core.applications.inventory.tests.factories import OrganizationFactory
@@ -21,6 +20,7 @@ from core.applications.notification.models import Notification
 from core.applications.notification.realtime import push_unread_count
 from core.applications.users.models import Membership
 from core.applications.users.services import seed_default_roles
+from core.applications.users.sessions import start_session
 from core.applications.users.tests.factories import UserFactory
 
 
@@ -34,7 +34,8 @@ class LiveNotificationTests(TransactionTestCase):
         self.outsider = UserFactory()
 
     def _path(self, user=None, token=None):
-        token = token if token is not None else (str(AccessToken.for_user(user)) if user else "")
+        # A real signed-in session: socket tokens are checked against it like API requests.
+        token = token if token is not None else (start_session(user).access if user else "")
         return f"/ws/organizations/{self.org.pk}/notifications/?token={token}"
 
     async def test_member_receives_live_notification_and_badge_updates(self):

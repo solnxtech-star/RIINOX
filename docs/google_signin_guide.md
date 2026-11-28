@@ -113,10 +113,13 @@ Same as `POST /api/auth/jwt/login/`, plus `is_new_user`:
 `201` = a new account was created, `200` = signed in to an existing one. After this, everything is the same as
 email login, then load the user's organizations.
 
-**Tokens (same for every login method):** the `access` token lasts **60 minutes**. When the API answers `401`,
-call `POST /api/auth/jwt/refresh/` with `{"refresh": ...}`: it returns a new `access` **and a new `refresh`**.
-Store both; the old refresh token stops working. To log out, call `POST /api/users/logout/` with
-`{"refresh": ...}` (or `{"all": true}` for every device), then delete both tokens. A user with no
+**Tokens (same for every login method):** every sign-in is a server-side session. The `access` token lasts
+**15 minutes**; when the API answers `401` with code `token_not_valid`, call `POST /api/auth/jwt/refresh/` with
+`{"refresh": ...}`: it returns a new `access` **and a new `refresh`**. Store both; the old refresh token stops
+working. Let **one tab** do the refresh and share the result (two tabs refreshing within 30 seconds both get the
+same new tokens, so nothing breaks if they race). A `401` with code `SESSION_ENDED` or `SESSION_REVOKED` means the
+session is over (20 idle minutes, signed out, or a stolen token was detected): go to the login screen. To log out,
+call `POST /api/users/logout/` with no body (or `{"all": true}` for every device), then delete both tokens. A user with no
 organization goes to "Create organization"; a user who arrived from an invitation link accepts it as usual.
 
 ### What happens to each kind of user

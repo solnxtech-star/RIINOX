@@ -1,17 +1,29 @@
 from rest_framework import viewsets, mixins, status
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter, OrderingFilter
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import extend_schema_view
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
+from rest_framework.views import APIView
+
+from core.applications.products.units import unit_catalog
 from rest_framework.permissions import IsAuthenticated
 from django.db.models import F
 from django.db.models import ProtectedError
 from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import ValidationError
 
+from core.applications.products.models import AttributeOption, ProductAttribute
 from core.applications.products.models import Brand, Category, Product, ProductImage, ProductVariant
+from core.helper.custom_exceptions import BusinessRuleError
 from core.applications.inventory.api.serializers import InventorySummarySerializer
 from core.applications.inventory.services import get_inventory_summary
 from core.applications.products.api.serializers import (
+    ImageSearchSerializer,
+    AttributeOptionSerializer,
+    ProductAttributeSerializer,
     BrandSerializer,
     CategorySerializer,
     ProductSerializer,
@@ -23,6 +35,7 @@ from core.applications.products.api.serializers import (
 from core.applications.products.api.schemas import brand_schema, category_schema, product_schema
 from core.applications.products.api.schemas import product_image_schema
 from core.applications.products.api.permissions import (
+    AttributePermission,
     BrandPermission,
     CategoryPermission,
     ProductImagePermission,
@@ -228,6 +241,64 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         restore_product(product=instance, user=request.user)
         return Response({"detail": f"'{instance.name}' has been restored to active status."}, status=status.HTTP_200_OK)
 
+    @extend_schema(
+        tags=["Products"],
+        summary="Search products by photo",
+        description=(
+            "Staff who don't know a product's name take or upload a photo of it; the closest products of this "
+            "organization come back, most similar first.\n\n"
+            "* `multipart/form-data` with `image` (JPEG/PNG/WebP, max 5 MB) and optional `limit` (1-20, default 5).\n"
+            "* Runs on our own servers (an open-source image model); nothing is sent to another company.\n"
+            "* `similarity` is 0-1 (1 = the same picture). Show the results as choices, not a single answer: it "
+            "finds products that LOOK like the photo, so similar packs can rank close together.\n"
+            "* Only products that have photos can be found, and only active ones. New photos become searchable "
+            "within about a minute of upload.\n"
+            "* `503 IMAGE_SEARCH_UNAVAILABLE` if the model can't be loaded: fall back to search by name.\n"
+            "* Limited to 30 searches a minute per user (`429`).\n\n"
+            "**Permission:** `VIEW_PRODUCTS`."
+        ),
+        request={"multipart/form-data": ImageSearchSerializer},
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    @action(
+        detail=False, methods=["post"], url_path="search-by-image",
+        parser_classes=[MultiPartParser, FormParser], throttle_classes=[ScopedRateThrottle],
+    )
+    def search_by_image(self, request, *args, **kwargs):
+        from core.applications.products.image_search import search_by_image
+
+        body = ImageSearchSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        upload = body.validated_data["image"]
+        upload.seek(0)
+        matches = search_by_image(self.organization, upload, limit=body.validated_data["limit"])
+        products = {
+            p.pk: p for p in Product.objects.filter(pk__in=[m.product_id for m in matches]).prefetch_related("images")
+        }
+        results = []
+        for match in matches:
+            product = products.get(match.product_id)
+            if product is None:
+                continue
+            image = next((i for i in product.images.all() if i.pk == match.image_id), None)
+            results.append({
+                "product": {
+                    "id": str(product.pk),
+                    "name": product.name,
+                    "sku": product.sku,
+                    "customer_sale_price": str(product.customer_sale_price),
+                    "unit_of_measurement": product.unit_of_measurement,
+                },
+                "similarity": match.similarity,
+                "matched_image_url": request.build_absolute_uri(image.image.url) if image else None,
+            })
+        return Response({"results": results})
+
+    def get_throttles(self):
+        if getattr(self, "action", None) == "search_by_image":
+            self.throttle_scope = "image_search"
+        return super().get_throttles()
+
 
 class ProductVariantViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
     """
@@ -263,6 +334,7 @@ class ProductVariantViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         product_id = self.kwargs.get("product_id")
         product = get_object_or_404(Product, id=product_id, organization=self.organization)
         serializer.save(product=product)
+
 
 
 @product_image_schema
@@ -411,3 +483,118 @@ class BrandViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
                 {"detail": f"Brand '{instance.name}' is referenced and was deactivated instead of deleted."},
                 status=status.HTTP_200_OK,
             )
+
+
+class UnitCatalogView(APIView):
+    """GET /api/units/: every unit of measure, its kind, and what it can convert to."""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["Products"],
+        summary="Units of measure and allowed conversions",
+        description=(
+            "For the unit pickers on the product form. Each unit has a `kind` (count, weight, volume, length, "
+            "packaging, other) and `converts_to`: the units a product with this BASE unit may also be sold in.\n\n"
+            "* Pick the base unit first: the **smallest** unit the product is sold in (stock is counted in it).\n"
+            "* Then offer only that unit's `converts_to` for the other units. A product counted in millilitres "
+            "can also be sold by the litre, box, pack or carton; never by the kilogram or the metre.\n"
+            "* `fixed_multiplier` is set for exact conversions (1 l = 1000 ml, 1 kg = 1000 g, 1 dozen = 12 pcs): "
+            "fill it in and lock the field. Otherwise (packaging) ask how many base units it holds.\n\n"
+            "The same rules are enforced when a product is saved (`400` on `unit_conversions`)."
+        ),
+        responses={200: OpenApiTypes.OBJECT},
+    )
+    def get(self, request):
+        return Response(unit_catalog())
+
+
+@extend_schema_view(
+    list=extend_schema(
+        tags=["Products"],
+        summary="Variant attributes (Size, Colour, ...)",
+        description=(
+            "The organization's attributes, each with its options in order. Build the variant form from them: "
+            "one dropdown per attribute, then send the chosen option ids as `option_ids` on the variant. "
+            "**Permission:** `VIEW_PRODUCTS` to read, `MANAGE_CATEGORIES` to change."
+        ),
+    ),
+    create=extend_schema(
+        tags=["Products"], summary="Create an attribute",
+        description="`{\"name\": \"Size\", \"option_values\": [\"S\", \"M\", \"L\"]}`. Names are unique (any case).",
+    ),
+    retrieve=extend_schema(tags=["Products"], summary="An attribute and its options"),
+    partial_update=extend_schema(tags=["Products"], summary="Rename or reorder an attribute"),
+    destroy=extend_schema(
+        tags=["Products"], summary="Delete an attribute",
+        description="Refused (`409 ATTRIBUTE_IN_USE`) while any variant uses one of its options.",
+    ),
+    add_option=extend_schema(
+        tags=["Products"], summary="Add an option", request=AttributeOptionSerializer,
+        responses={201: AttributeOptionSerializer},
+    ),
+    option=extend_schema(
+        tags=["Products"], summary="Rename, reorder or delete an option",
+        description="`PATCH {\"value\", \"sort_order\"}`, or `DELETE` (refused with `409 OPTION_IN_USE` while a "
+                    "variant uses it). Renaming changes it on every variant that uses it.",
+        request=AttributeOptionSerializer, responses={200: AttributeOptionSerializer, 204: None},
+    ),
+)
+class ProductAttributeViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
+    """/organizations/{id}/attributes/: variant attributes and their options."""
+
+    permission_classes = [IsAuthenticated, AttributePermission]
+    serializer_class = ProductAttributeSerializer
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+    pagination_class = None
+
+    def get_queryset(self):
+        if not self.request.user.is_authenticated or not self.organization:
+            return ProductAttribute.objects.none()
+        return ProductAttribute.objects.filter(organization=self.organization).prefetch_related("options")
+
+    def perform_create(self, serializer):
+        ensure_subscription_active(self.organization)
+        serializer.save(organization=self.organization)
+
+    def destroy(self, request, *args, **kwargs):
+        attribute = self.get_object()
+        if ProductVariant.objects.filter(options__attribute=attribute).exists():
+            raise BusinessRuleError(
+                "ATTRIBUTE_IN_USE", f"Variants use {attribute.name}. Remove it from them first.",
+                status_code=status.HTTP_409_CONFLICT,
+            )
+        attribute.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=["post"], url_path="options")
+    def add_option(self, request, *args, **kwargs):
+        attribute = self.get_object()
+        serializer = AttributeOptionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        value = serializer.validated_data["value"]
+        if attribute.options.filter(value__iexact=value).exists():
+            raise ValidationError({"value": [f"{attribute.name} already has {value!r}."]})
+        default_order = (attribute.options.order_by("-sort_order").values_list("sort_order", flat=True).first() or 0) + 1
+        option = serializer.save(attribute=attribute, sort_order=serializer.validated_data.get("sort_order", default_order))
+        return Response(AttributeOptionSerializer(option).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["patch", "delete"], url_path=r"options/(?P<option_id>[0-9a-fA-F-]{32,36})")
+    def option(self, request, option_id=None, *args, **kwargs):
+        attribute = self.get_object()
+        option = get_object_or_404(AttributeOption, pk=option_id, attribute=attribute)
+        if request.method == "DELETE":
+            if option.variants.exists():
+                raise BusinessRuleError(
+                    "OPTION_IN_USE", f"Variants use {attribute.name} {option.value}. Remove it from them first.",
+                    status_code=status.HTTP_409_CONFLICT,
+                )
+            option.delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        serializer = AttributeOptionSerializer(option, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        value = serializer.validated_data.get("value")
+        if value and attribute.options.exclude(pk=option.pk).filter(value__iexact=value).exists():
+            raise ValidationError({"value": [f"{attribute.name} already has {value!r}."]})
+        serializer.save()
+        return Response(serializer.data)

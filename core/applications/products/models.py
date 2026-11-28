@@ -16,6 +16,8 @@ from core.applications.products.queryset import (
     ProductManager,
     ProductVariantManager,
 )
+from pgvector.django import VectorField
+
 from core.helper.enums import ProductStatusChoices
 from core.helper.enums import ProductTypeChoices
 from core.helper.enums import TaxConfigChoices
@@ -158,8 +160,13 @@ class Product(TimeBasedModel):
     sku = models.CharField(
         _("SKU"),
         max_length=100,
+        null=True,
+        blank=True,
         db_index=True,
-        help_text=_("Internal stock-keeping unit code, unique within the organization."),
+        help_text=_(
+            "Internal stock-keeping unit code, unique within the organization. Empty (null) for "
+            "services, digital and non-stock items, which have no stock to keep."
+        ),
     )
     barcode = models.CharField(
         _("Barcode / QR Code"),
@@ -336,7 +343,20 @@ class Product(TimeBasedModel):
             raise ValidationError(errors)
 
     def __str__(self):
-        return f"{self.name} ({self.sku})"
+        return f"{self.name} ({self.sku})" if self.sku else self.name
+
+    @property
+    def has_stock_codes(self) -> bool:
+        """Whether this product carries a SKU and barcode (see NO_STOCK_CODE_TYPES)."""
+        return self.product_type not in NO_STOCK_CODE_TYPES
+
+
+# Product types with nothing physical to count or scan: no SKU and no barcode.
+NO_STOCK_CODE_TYPES = frozenset({
+    ProductTypeChoices.SERVICE,
+    ProductTypeChoices.DIGITAL,
+    ProductTypeChoices.NON_STOCK,
+})
 
 
 class ProductImage(TimeBasedModel):
@@ -367,6 +387,76 @@ class ProductImage(TimeBasedModel):
 
     def __str__(self):
         return f"{self.product.name} - Image"
+
+
+class ProductImageEmbedding(TimeBasedModel):
+    """
+    What a product photo looks like, as numbers, for search by photo (products.image_search).
+    One per photo, made in the background on upload. `organization` and `product` are
+    copied here so a search filters one organization's rows with an index, without joins.
+    """
+
+    image = models.OneToOneField(ProductImage, on_delete=models.CASCADE, related_name="embedding")
+    product = auto_prefetch.ForeignKey(Product, on_delete=models.CASCADE, related_name="image_embeddings")
+    organization = auto_prefetch.ForeignKey(
+        "users.Organization", on_delete=models.CASCADE, related_name="image_embeddings"
+    )
+    vector = VectorField(dimensions=1000)
+    model_version = models.CharField(max_length=40, help_text=_("Which model made the vector; searches compare like with like."))
+
+    class Meta(auto_prefetch.Model.Meta):
+        verbose_name = _("Product Image Embedding")
+        verbose_name_plural = _("Product Image Embeddings")
+        indexes = [
+            models.Index(fields=["organization", "model_version"], name="image_embedding_org_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.product_id} / {self.image_id} ({self.model_version})"
+
+
+class ProductAttribute(TimeBasedModel):
+    """
+    A way products vary, defined once per organization (e.g. "Size", "Colour"), with a
+    fixed list of options. Variants pick one option per attribute, so the product form
+    shows dropdowns instead of free text, and "Red / L" is spelled the same everywhere.
+    """
+
+    organization = auto_prefetch.ForeignKey(
+        "users.Organization", on_delete=models.CASCADE, related_name="product_attributes"
+    )
+    name = models.CharField(max_length=60, help_text=_("E.g. 'Size', 'Colour', 'Volume'."))
+    sort_order = models.PositiveSmallIntegerField(default=0, help_text=_("Order in forms and variant names."))
+
+    class Meta(auto_prefetch.Model.Meta):
+        verbose_name = _("Product Attribute")
+        verbose_name_plural = _("Product Attributes")
+        ordering = ["sort_order", "name"]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "name"], name="product_attribute_unique_name"),
+        ]
+
+    def __str__(self):
+        return self.name
+
+
+class AttributeOption(TimeBasedModel):
+    """One allowed value of an attribute (e.g. "M" for Size). Can't be deleted while a variant uses it."""
+
+    attribute = auto_prefetch.ForeignKey(ProductAttribute, on_delete=models.CASCADE, related_name="options")
+    value = models.CharField(max_length=60, help_text=_("E.g. 'M', 'Red', '50cl'."))
+    sort_order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta(auto_prefetch.Model.Meta):
+        verbose_name = _("Attribute Option")
+        verbose_name_plural = _("Attribute Options")
+        ordering = ["sort_order", "value"]
+        constraints = [
+            models.UniqueConstraint(fields=["attribute", "value"], name="attribute_option_unique_value"),
+        ]
+
+    def __str__(self):
+        return f"{self.attribute.name}: {self.value}"
 
 
 class ProductVariant(TimeBasedModel):
@@ -423,6 +513,12 @@ class ProductVariant(TimeBasedModel):
     is_active = models.BooleanField(
         default=True,
         help_text=_("Whether this variant is active and available."),
+    )
+    options = models.ManyToManyField(
+        AttributeOption,
+        blank=True,
+        related_name="variants",
+        help_text=_("At most one option per attribute (e.g. Size: L, Colour: Red)."),
     )
     objects = ProductVariantManager()
 
@@ -489,6 +585,22 @@ class ProductUnitConversion(TimeBasedModel):
 
     def __str__(self):
         return f"{self.unit_name} ({self.multiplier}x)"
+
+    @property
+    def effective_price(self):
+        """
+        What ONE of this unit sells for: its own price if set, else the product's base
+        price x multiplier (a carton of 12 at 100 each = 1,200). The single pricing rule
+        for converted units: sales, carts and invoices all use it.
+        """
+        from decimal import ROUND_HALF_UP, Decimal
+
+        if self.price_override is not None:
+            return self.price_override
+        base = self.product.customer_sale_price
+        if base is None or self.multiplier is None:
+            return None
+        return (Decimal(str(base)) * Decimal(str(self.multiplier))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 class ProductBatch(TimeBasedModel):

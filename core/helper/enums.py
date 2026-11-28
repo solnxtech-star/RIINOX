@@ -414,6 +414,7 @@ class CustomerType(TextChoices):
 class FeatureCode(TextChoices):
     API_ACCESS = "API_ACCESS", _("API access")
     CUSTOM_TEMPLATES = "CUSTOM_TEMPLATES", _("Custom document templates")
+    CUSTOM_DOCUMENT_NUMBERING = "CUSTOM_DOCUMENT_NUMBERING", _("Custom document numbering")
     INTEGRATIONS = "INTEGRATIONS", _("Integrations")
     SMS_NOTIFICATIONS = "SMS_NOTIFICATIONS", _("SMS notifications")
     PRIORITY_SUPPORT = "PRIORITY_SUPPORT", _("Priority support")

@@ -62,7 +62,7 @@ class ProductQuerySet(auto_prefetch.QuerySet):
             "batches",
             "bulk_discounts",
             "unit_conversions",
-            "variants",
+            "variants__options__attribute",
             "images",
             "inventory_records",
         )
@@ -102,7 +102,8 @@ class ProductVariantQuerySet(auto_prefetch.QuerySet):
     """Slim, organization-scoped queryset for ProductVariant."""
 
     def for_organization(self, organization):
-        return self.filter(product__organization=organization)
+        # Options are shown on every variant: load them in two queries, not one per variant.
+        return self.filter(product__organization=organization).prefetch_related("options__attribute")
 
     def for_user(self, user):
         return self.filter(

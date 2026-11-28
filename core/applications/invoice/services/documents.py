@@ -22,6 +22,7 @@ from core.applications.invoice.models import DocumentSequence
 from core.applications.invoice.models import DocumentTemplate
 from core.applications.subscriptions.services.entitlements import plan_has_feature
 from core.helper.enums import TEMPLATE_TYPES
+from core.helper.enums import FeatureCode
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -37,9 +38,10 @@ logger = logging.getLogger(__name__)
 # Constants
 # --------------------------------------------------------------------------- #
 
-# Subscription Feature.code values (PRD §10, §25).
-FEATURE_CUSTOM_TEMPLATES: Final = "CUSTOM_TEMPLATES"
-FEATURE_CUSTOM_NUMBERING: Final = "CUSTOM_DOCUMENT_NUMBERING"
+# Subscription Feature.code values (PRD §10, §25), from the one catalog the plans seed
+# (subscriptions.default.FEATURES), so a code here can never be missing there.
+FEATURE_CUSTOM_TEMPLATES: Final = FeatureCode.CUSTOM_TEMPLATES.value
+FEATURE_CUSTOM_NUMBERING: Final = FeatureCode.CUSTOM_DOCUMENT_NUMBERING.value
 
 # Prefix only. The separator and zero padding are applied by
 # `format_document_number`, giving INV-000123.

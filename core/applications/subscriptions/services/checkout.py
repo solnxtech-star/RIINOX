@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
+from datetime import timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -46,6 +47,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("billing")
 MAX_IDEMPOTENCY_KEY_LENGTH = 100
+# Asking again for the same purchase within this window returns the same payment link.
+CHECKOUT_REUSE_WINDOW = timedelta(minutes=30)
+SUPERSEDED = "superseded"
 
 
 def initiate_plan_checkout(
@@ -111,13 +115,24 @@ def initiate_plan_checkout(
     reference = checkout_reference()
     try:
         with transaction.atomic():
-            payment = PaymentTransaction.objects.create(
-                organization=organization, subscription=subscription,
-                plan=plan, plan_price=price, initiated_by=user,
-                kind=PaymentTransactionKind.CHECKOUT, provider=provider.name,
-                reference=reference, idempotency_key=idempotency_key, amount_minor=amount,
-                credit_applied_minor=credit, currency=currency,
-            )
+            # One checkout decision per organization at a time (same lock order as
+            # settlement: subscription first), so a double-click, a second tab or a
+            # client without an idempotency key can't open two payable links.
+            Subscription.objects.select_for_update().filter(organization=organization).first()
+            open_checkout = _open_checkout(organization, price, amount, now)
+            if open_checkout is not None:
+                payment = None
+            else:
+                _supersede_open_checkouts(organization, now)
+                payment = PaymentTransaction.objects.create(
+                    organization=organization, subscription=subscription,
+                    plan=plan, plan_price=price, initiated_by=user,
+                    kind=PaymentTransactionKind.CHECKOUT, provider=provider.name,
+                    reference=reference, idempotency_key=idempotency_key, amount_minor=amount,
+                    credit_applied_minor=credit, currency=currency,
+                )
+        if payment is None:
+            return _reuse_open_checkout(open_checkout)
     except IntegrityError:
         # Two identical requests raced: the other one won, so replay it.
         existing = (
@@ -242,6 +257,51 @@ def _replay(existing: PaymentTransaction, plan: Plan, price: PlanPrice) -> Check
         Err.CHECKOUT_FAILED,
         message="This attempt failed. Start a new checkout.",
         reference=existing.reference
+    )
+
+
+def _open_checkout(
+    organization: Organization, price: PlanPrice, amount: int, now: datetime
+) -> PaymentTransaction | None:
+    """A recent unpaid checkout for exactly this purchase (same price and amount), if any."""
+    return (
+        PaymentTransaction.objects.filter(
+            organization=organization,
+            kind=PaymentTransactionKind.CHECKOUT,
+            status=Status.PENDING,
+            plan_price=price,
+            amount_minor=amount,
+            created_at__gte=now - CHECKOUT_REUSE_WINDOW,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+
+
+def _reuse_open_checkout(payment: PaymentTransaction) -> CheckoutSession:
+    if payment.checkout_url:
+        return CheckoutSession(authorization_url=payment.checkout_url, reference=payment.reference)
+    # Another request created it a moment ago and is still talking to the provider.
+    raise fail(Err.DUPLICATE_REQUEST, message="A checkout is already being prepared. Try again in a moment.",
+               retryable=True)
+
+
+def _supersede_open_checkouts(organization: Organization, now: datetime) -> int:
+    """
+    Close every other unpaid checkout of this organization before opening a new one, so
+    only the newest link can activate a plan. Their links may still be paid at the
+    provider; such a payment is not applied and is flagged for a refund
+    (services.payments, `paid_after_close`).
+    """
+    return PaymentTransaction.objects.filter(
+        organization=organization,
+        kind=PaymentTransactionKind.CHECKOUT,
+        status__in=(Status.PENDING, Status.ABANDONED),
+    ).update(
+        status=Status.FAILED,
+        failure_code=SUPERSEDED,
+        failure_message="Replaced by a newer checkout.",
+        updated_at=now,
     )
 
 

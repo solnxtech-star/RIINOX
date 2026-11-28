@@ -31,6 +31,11 @@ class SettlementResult(StrEnum):
     UNKNOWN_REFERENCE = "unknown_reference"
     AMOUNT_MISMATCH = "amount_mismatch"
     PENDING = "pending"  # the provider has no final answer yet
+    PAID_NOT_APPLIED = "paid_not_applied"  # paid a closed checkout: flagged for a refund
+
+
+# failure_code prefix of a closed checkout that was paid anyway (needs a refund).
+PAID_AFTER_CLOSE = "paid_after_close"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +93,8 @@ def _settle_success(payment: PaymentTransaction, event: PaymentEvent, now: datet
         # deliveries, exactly one flips the row and proceeds past this line.
         flipped = PaymentTransaction.objects.filter(pk=payment.pk, status__in=_SETTLEABLE_TO_SUCCESS).update(**updates)
         if not flipped:
+            if _flag_paid_after_close(payment, event, now):
+                return Settlement(SettlementResult.PAID_NOT_APPLIED, payment)
             return Settlement(SettlementResult.DUPLICATE, payment)
         for field, value in updates.items():
             setattr(payment, field, value)
@@ -98,6 +105,33 @@ def _settle_success(payment: PaymentTransaction, event: PaymentEvent, now: datet
         else:
             lifecycle.apply_renewal(payment, now=now)
     return Settlement(SettlementResult.APPLIED, payment)
+
+
+def _flag_paid_after_close(payment: PaymentTransaction, event: PaymentEvent, now: datetime) -> bool:
+    """
+    The customer paid a checkout we had already closed (replaced by a newer checkout,
+    or failed). Money moved but no plan may be granted for it: record it on the row
+    and raise one billing anomaly so someone refunds it. Redeliveries don't re-alert.
+    Called inside the settlement transaction, after the subscription lock.
+    """
+    marked = (
+        PaymentTransaction.objects.filter(pk=payment.pk, status=Status.FAILED)
+        .exclude(failure_code__startswith=PAID_AFTER_CLOSE)
+        .update(
+            failure_code=f"{PAID_AFTER_CLOSE}:{payment.failure_code}"[:100],
+            failure_message=(
+                f"Paid {event.amount_minor} {event.currency} after the checkout was closed "
+                f"({payment.failure_code or 'failed'}). Not applied: refund it."
+            )[:500],
+            raw_webhook_payload=event.redacted_payload,
+            updated_at=now,
+        )
+    )
+    if marked:
+        detail = f"{event.amount_minor} {event.currency} received for closed checkout ({payment.failure_code})"
+        logger.error("billing.paid_after_close reference=%s %s", payment.reference, detail)
+        lifecycle.flag_anomaly(PAID_AFTER_CLOSE, payment.reference, detail)
+    return bool(marked)
 
 
 def _settle_failure(payment: PaymentTransaction, event: PaymentEvent, now: datetime) -> Settlement:

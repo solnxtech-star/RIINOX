@@ -1,10 +1,15 @@
 import uuid
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError as DjangoValidationError
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from core.applications.products.models import (
+    AttributeOption,
+    ProductAttribute,
     Brand,
     Category,
     Product,
@@ -59,18 +64,59 @@ class ProductBatchSerializer(serializers.ModelSerializer):
         return data
 
 
+def _apply_variant_options(variant, options, apply_options) -> None:
+    try:
+        apply_options(variant, options)
+    except DjangoValidationError as exc:
+        raise serializers.ValidationError(exc.message_dict) from exc
+
+
 class ProductVariantSerializer(serializers.ModelSerializer):
     """
     Serializer for product variants (PRD §13/§14).
     Validates non-negative costs/prices and masks purchase_cost for users without VIEW_PRODUCT_COSTS.
     """
+    option_ids = serializers.ListField(
+        child=serializers.UUIDField(), required=False, write_only=True,
+        help_text="Attribute options this variant is (one per attribute), from GET /attributes/. "
+                  "Replaces the variant's options when sent. With options and no `name`, the name is built "
+                  "from them, e.g. 'Red / L'.",
+    )
+    options = serializers.SerializerMethodField(help_text="The variant's options, in attribute order.")
+
     class Meta:
         model = ProductVariant
-        fields = ['id', 'name', 'sku', 'barcode', 'purchase_cost', 'customer_sale_price', 'is_active']
+        fields = ['id', 'name', 'sku', 'barcode', 'purchase_cost', 'customer_sale_price', 'is_active',
+                  'option_ids', 'options']
         read_only_fields = ['id']
+        extra_kwargs = {'name': {'required': False, 'allow_blank': True}}  # noqa: RUF012
+
+    @extend_schema_field(serializers.ListField(child=serializers.DictField()))
+    def get_options(self, obj) -> list:
+        if not getattr(obj, "pk", None):
+            return []
+        options = sorted(obj.options.all(), key=lambda o: (o.attribute.sort_order, o.attribute.name))
+        return [
+            {"id": str(o.pk), "attribute_id": str(o.attribute_id), "attribute": o.attribute.name, "value": o.value}
+            for o in options
+        ]
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        from core.applications.products.attributes import name_from_options
+        from core.applications.products.attributes import resolve_options
+
+        if "option_ids" in attrs:
+            view = self.context.get("view")
+            organization = getattr(view, "organization", None)
+            try:
+                attrs["options"] = resolve_options(organization, attrs.pop("option_ids"))
+            except DjangoValidationError as exc:
+                raise serializers.ValidationError(exc.message_dict) from exc
+            if not (attrs.get("name") or "").strip() and attrs["options"]:
+                attrs["name"] = name_from_options(attrs["options"])
+        if not self.instance and not (attrs.get("name") or "").strip():
+            raise serializers.ValidationError({"name": "Give the variant a name, or pick its options."})
         cost = attrs.get('purchase_cost')
         if cost is not None and cost < 0:
             raise serializers.ValidationError({'purchase_cost': 'Purchase cost cannot be negative.'})
@@ -78,6 +124,22 @@ class ProductVariantSerializer(serializers.ModelSerializer):
         if price is not None and price < 0:
             raise serializers.ValidationError({'customer_sale_price': 'Customer sale price cannot be negative.'})
         return attrs
+
+    def create(self, validated_data):
+        from core.applications.products.attributes import apply_options
+
+        options = validated_data.pop("options", None)
+        variant = super().create(validated_data)
+        _apply_variant_options(variant, options, apply_options)
+        return variant
+
+    def update(self, instance, validated_data):
+        from core.applications.products.attributes import apply_options
+
+        options = validated_data.pop("options", None)
+        variant = super().update(instance, validated_data)
+        _apply_variant_options(variant, options, apply_options)
+        return variant
 
     def to_representation(self, instance):
         """
@@ -107,12 +169,32 @@ class ProductBulkDiscountSerializer(serializers.ModelSerializer):
 
 
 class ProductUnitConversionSerializer(serializers.ModelSerializer):
+    effective_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, read_only=True, allow_null=True,
+        help_text="What ONE of this unit sells for: `price_override` if set, else the product's selling "
+                  "price x `multiplier`. Show it as the unit's price; send `price_override` only to change it.",
+    )
+    price_is_custom = serializers.SerializerMethodField(
+        help_text="True when `price_override` is set (a custom price), false when it's calculated.",
+    )
+
     class Meta:
         model = ProductUnitConversion
-        fields = ['id', 'unit_name', 'multiplier', 'price_override']
+        fields = ['id', 'unit_name', 'multiplier', 'price_override', 'effective_price', 'price_is_custom']
+        extra_kwargs = {  # noqa: RUF012
+            'multiplier': {
+                'required': False, 'allow_null': True,
+                'help_text': "How many base units one of this unit holds (carton of 12 -> 12). Filled in "
+                             "automatically for fixed units (1 l = 1000 ml, 1 kg = 1000 g, 1 dozen = 12 pcs). "
+                             "Must be at least 1: the base unit is the smallest unit you sell. See GET /api/units/.",
+            },
+        }
+
+    def get_price_is_custom(self, obj) -> bool:
+        return getattr(obj, "price_override", None) is not None
 
     def validate_multiplier(self, value):
-        if value <= 0:
+        if value is not None and value <= 0:
             raise serializers.ValidationError('Multiplier must be greater than zero.')
         return value
 
@@ -359,9 +441,21 @@ class ProductCreateSerializer(ProductImagesFieldsMixin, serializers.ModelSeriali
                             'created_at', 'updated_at']
         extra_kwargs = {  # noqa: RUF012
             'sku': {
-                'required': False, 'allow_blank': True,
+                'required': False, 'allow_blank': True, 'allow_null': True,
                 'help_text': "Unique in the organization. Leave out or blank to have one generated from the "
-                             "name, e.g. 'CC5-7K2Q9M'. Can't be emptied once set.",
+                             "name, e.g. 'CC5-7K2Q9M'. Can't be emptied once set. Services, digital and "
+                             "non-stock items have no SKU (null) and no barcode: sending one is a 400.",
+            },
+            # The model defaults the price to 0, so a form that forgot the field used to save a
+            # product that sells for free. Required on create, and never 0 or less.
+            'customer_sale_price': {
+                'required': True,
+                'min_value': Decimal('0.01'),
+                'error_messages': {
+                    'required': 'Set a selling price.',
+                    'min_value': 'The selling price must be more than 0.',
+                },
+                'help_text': 'Price of ONE base unit (e.g. one bottle). Required; must be more than 0.',
             },
         }
 
@@ -493,3 +587,70 @@ class ProductCreateSerializer(ProductImagesFieldsMixin, serializers.ModelSeriali
             variants=variants_data,
             **validated_data,
         )
+
+
+class AttributeOptionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = AttributeOption
+        fields = ["id", "value", "sort_order"]
+        read_only_fields = ["id"]
+
+    def validate_value(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("Enter a value.")
+        return value
+
+
+class ProductAttributeSerializer(serializers.ModelSerializer):
+    options = AttributeOptionSerializer(many=True, read_only=True)
+    option_values = serializers.ListField(
+        child=serializers.CharField(max_length=60), required=False, write_only=True,
+        help_text="On create: the options in order, e.g. ['S', 'M', 'L']. Add more later with POST .../options/.",
+    )
+
+    class Meta:
+        model = ProductAttribute
+        fields = ["id", "name", "sort_order", "options", "option_values"]
+        read_only_fields = ["id"]
+
+    def validate_name(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("Enter a name.")
+        organization = getattr(self.context.get("view"), "organization", None)
+        taken = ProductAttribute.objects.filter(organization=organization, name__iexact=value)
+        if self.instance:
+            taken = taken.exclude(pk=self.instance.pk)
+        if taken.exists():
+            raise serializers.ValidationError(f"There's already an attribute called {value!r}.")
+        return value
+
+    def validate_option_values(self, values):
+        cleaned = [v.strip() for v in values if v and v.strip()]
+        lowered = [v.lower() for v in cleaned]
+        if len(set(lowered)) != len(lowered):
+            raise serializers.ValidationError("Each option must be different.")
+        return cleaned
+
+    def create(self, validated_data):
+        values = validated_data.pop("option_values", [])
+        attribute = ProductAttribute.objects.create(**validated_data)
+        AttributeOption.objects.bulk_create(
+            [AttributeOption(attribute=attribute, value=value, sort_order=index) for index, value in enumerate(values)]
+        )
+        return attribute
+
+    def update(self, instance, validated_data):
+        validated_data.pop("option_values", None)  # options are managed through their own endpoints
+        return super().update(instance, validated_data)
+
+
+class ImageSearchSerializer(serializers.Serializer):
+    """POST .../products/search-by-image/: a photo of the product (multipart, field `image`)."""
+
+    image = serializers.ImageField(help_text="A photo of the product. JPEG/PNG/WebP, max 5 MB.")
+    limit = serializers.IntegerField(required=False, min_value=1, max_value=20, default=5)
+
+    def validate_image(self, value):
+        return ProductImageSerializer.validate_image(self, value)

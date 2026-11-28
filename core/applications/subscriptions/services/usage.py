@@ -19,6 +19,16 @@ from core.helper.enums import UsageMetric
 
 MONTHLY_METRICS = frozenset({UsageMetric.TRANSACTIONS})
 
+# Storage is counted in BYTES in its UsageCounter row (so a 300 KB photo costs 300 KB,
+# not a whole megabyte) and reported in MB, the unit of Plan.storage_limit_mb.
+# Write it only through consume_storage / release_storage.
+BYTES_PER_MB = 1024 * 1024
+
+
+def _bytes_to_mb(value: int) -> int:
+    """Whole megabytes, rounded up: 1 byte used shows as 1 MB, never as 0."""
+    return -(-int(value) // BYTES_PER_MB)
+
 
 def _organization_id(organization: Any) -> str:
     return str(getattr(organization, "pk", organization))
@@ -53,6 +63,9 @@ def consume_usage(organization: Any, metric: UsageMetric, amount: int = 1) -> No
     if amount <= 0:
         raise ValueError("amount must be positive")
     metric = UsageMetric(metric)
+    if metric == UsageMetric.STORAGE_MB:
+        msg = "Storage is counted in bytes: use consume_storage()."
+        raise ValueError(msg)
     organization_id = _organization_id(organization)
     limit = ensure_subscription_active(organization_id).limits[metric.value]
 
@@ -86,9 +99,50 @@ def release_usage(organization: Any, metric: UsageMetric, amount: int = 1) -> No
     )
 
 
+def consume_storage(organization: Any, nbytes: int) -> None:
+    """
+    Reserve `nbytes` of the plan's storage for an uploaded file, or raise
+    PLAN_LIMIT_REACHED (nothing is saved then). Also the write gate for lapsed plans.
+    """
+    if nbytes <= 0:
+        return
+    metric = UsageMetric.STORAGE_MB
+    organization_id = _organization_id(organization)
+    limit_mb = ensure_subscription_active(organization_id).limits[metric.value]
+    limit = None if limit_mb is None else limit_mb * BYTES_PER_MB
+
+    if _try_increment(organization_id, metric, nbytes, limit):
+        return
+    UsageCounter.objects.get_or_create(
+        organization_id=organization_id, metric=metric, period_start=current_period(metric),
+    )
+    if _try_increment(organization_id, metric, nbytes, limit):
+        return
+
+    used = _counters(organization_id, metric).values_list("value", flat=True).first() or 0
+    raise fail(
+        Err.PLAN_LIMIT_REACHED,
+        message=(
+            f"This file needs {_bytes_to_mb(nbytes)} MB but your plan's {limit_mb} MB of storage is "
+            f"{'full' if used >= (limit or 0) else 'nearly full'}. Delete old files or upgrade your plan."
+        ),
+        metric=metric.value,
+        limit=limit_mb,
+        current=_bytes_to_mb(used),
+    )
+
+
+def release_storage(organization: Any, nbytes: int) -> None:
+    """Give back the storage of a deleted or replaced file. Never goes below zero."""
+    if nbytes > 0:
+        release_usage(organization, UsageMetric.STORAGE_MB, nbytes)
+
+
 def get_usage(organization: Any, metric: UsageMetric) -> int:
+    """Current usage in the metric's unit (storage in MB, rounded up)."""
     metric = UsageMetric(metric)
-    return _counters(_organization_id(organization), metric).values_list("value", flat=True).first() or 0
+    value = _counters(_organization_id(organization), metric).values_list("value", flat=True).first() or 0
+    return _bytes_to_mb(value) if metric == UsageMetric.STORAGE_MB else value
 
 
 def set_usage(organization: Any, metric: UsageMetric, value: int) -> None:
@@ -103,7 +157,10 @@ def set_usage(organization: Any, metric: UsageMetric, value: int) -> None:
 def lifetime_usage(organization: Any) -> dict[str, int]:
     """Running-total counters (users, products, locations, storage) keyed by metric value."""
     rows = UsageCounter.objects.filter(organization_id=_organization_id(organization), period_start=LIFETIME_PERIOD)
-    return dict(rows.values_list("metric", "value"))
+    usage = dict(rows.values_list("metric", "value"))
+    if UsageMetric.STORAGE_MB.value in usage:  # stored in bytes, compared with MB limits
+        usage[UsageMetric.STORAGE_MB.value] = _bytes_to_mb(usage[UsageMetric.STORAGE_MB.value])
+    return usage
 
 
 def usage_summary(organization: Any) -> dict[str, dict[str, int | None]]:

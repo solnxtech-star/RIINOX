@@ -16,6 +16,9 @@ from core.applications.inventory.services import StockTarget
 from core.applications.inventory.services import create_opening_stock
 from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.services import record as audit_record
+from core.applications.products.models import NO_STOCK_CODE_TYPES
+from core.applications.products.attributes import apply_options
+from core.applications.products.units import validate_conversions
 from core.applications.products.models import Brand
 from core.applications.products.models import Category
 from core.applications.products.models import Product
@@ -32,6 +35,7 @@ from core.applications.subscriptions.services.usage import release_usage
 from core.applications.users.services import has_org_permission
 from core.helper.enums import PermissionCode
 from core.helper.enums import ProductStatusChoices
+from core.helper.enums import ProductTypeChoices
 from core.helper.enums import UsageMetric
 
 if TYPE_CHECKING:
@@ -194,6 +198,18 @@ def generate_sku(organization: Organization, name: str) -> str:
     return f"{prefix}-{secrets.token_hex(6).upper()}"  # practically unreachable
 
 
+def _refuse_stock_codes(product_type: str, *, sku: str = "", barcode: str | None = None) -> None:
+    """A service, digital or non-stock item can't be given a SKU or barcode: say so, don't drop it silently."""
+    errors = {}
+    label = ProductTypeChoices(product_type).label.lower()
+    if sku:
+        errors["sku"] = f"A {label} item has no SKU. Leave it empty."
+    if (barcode or "").strip():
+        errors["barcode"] = f"A {label} item has no barcode. Leave it empty."
+    if errors:
+        raise ValidationError(errors)
+
+
 def _assert_sku_free(organization: Organization, sku: str, *, exclude_pk=None) -> None:
     taken = Product.objects.filter(organization=organization, sku__iexact=sku)
     if exclude_pk is not None:
@@ -234,16 +250,19 @@ def _sync_batches_and_variants(
                 ProductBatch.objects.create(product=product, **batch_data)
 
     if relations.variants is not None:
-        for var_data in relations.variants:
+        for raw in relations.variants:
+            var_data = dict(raw)
+            options = var_data.pop("options", None)  # resolved by the variant serializer
             var_sku = var_data.get("sku")
             if not is_create and var_sku:
-                ProductVariant.objects.update_or_create(
+                variant, _ = ProductVariant.objects.update_or_create(
                     product=product,
                     sku=var_sku,
                     defaults=var_data,
                 )
             else:
-                ProductVariant.objects.create(product=product, **var_data)
+                variant = ProductVariant.objects.create(product=product, **var_data)
+            apply_options(variant, options)
 
 
 def _sync_discounts_and_units(
@@ -256,10 +275,24 @@ def _sync_discounts_and_units(
             ProductBulkDiscount.objects.create(product=product, **discount_data)
 
     if relations.unit_conversions is not None:
+        # Same kind of unit (or packaging), bigger than the base unit, fixed factors filled in.
+        conversions = validate_conversions(product.unit_of_measurement, list(relations.unit_conversions))
         if not is_create:
             product.unit_conversions.all().delete()
-        for unit_data in relations.unit_conversions:
+        for unit_data in conversions:
             ProductUnitConversion.objects.create(product=product, **unit_data)
+    elif not is_create and getattr(product, "_base_unit_changed", False):
+        # The base unit changed but the conversions weren't resent: they must still fit it.
+        existing = [{"unit_name": c.unit_name, "multiplier": c.multiplier} for c in product.unit_conversions.all()]
+        try:
+            validate_conversions(product.unit_of_measurement, existing)
+        except ValidationError:
+            raise ValidationError({
+                "unit_of_measurement": (
+                    "This product's other units don't fit the new base unit. Send `unit_conversions` "
+                    "updated for it in the same request."
+                ),
+            }) from None
 
 
 def _sync_product_nested_relations(
@@ -315,16 +348,25 @@ def create_product(
         )
 
     sku = (product_fields.pop("sku", "") or "").strip()
-    auto_sku = not sku
-    if not auto_sku:
-        _assert_sku_free(organization, sku)
+    product_type = product_fields.get("product_type") or ProductTypeChoices.PHYSICAL
+    if product_type in NO_STOCK_CODE_TYPES:
+        # Services, digital and non-stock items have nothing to count or scan.
+        _refuse_stock_codes(product_type, sku=sku, barcode=product_fields.get("barcode"))
+        product_fields["barcode"] = None
+        auto_sku = False
+        sku_value = None
+    else:
+        auto_sku = not sku
+        if not auto_sku:
+            _assert_sku_free(organization, sku)
+        sku_value = sku or generate_sku(organization, product_fields.get("name", ""))
     # `opening_stock` records what the product started with; it always matches the ledger entry below.
     product_fields["opening_stock"] = resolved_relations.quantity_in_stock
 
     product = Product(
         organization=organization,
         created_by=created_by,
-        sku=sku or generate_sku(organization, product_fields.get("name", "")),
+        sku=sku_value,
         **product_fields,
     )
     product.clean()
@@ -375,14 +417,31 @@ def update_product(
     _validate_product_tenant_references(organization, product_fields)
 
     product_fields.pop("opening_stock", None)  # history: set once at creation
-    if "sku" in product_fields:
+    new_type = product_fields.get("product_type") or product.product_type
+    if new_type in NO_STOCK_CODE_TYPES:
+        # Becoming (or staying) a service / digital / non-stock item: no SKU, no barcode.
+        _refuse_stock_codes(
+            new_type,
+            sku=(product_fields.get("sku") or "").strip(),
+            barcode=product_fields.get("barcode"),
+        )
+        product_fields["sku"] = None
+        product_fields["barcode"] = None
+    elif "sku" in product_fields:
         sku = (product_fields["sku"] or "").strip()
         if not sku:
             raise ValidationError({"sku": "SKU can't be empty."})
         if sku != product.sku:
             _assert_sku_free(organization, sku, exclude_pk=product.pk)
         product_fields["sku"] = sku
+    elif not product.sku:
+        # A service turned into a physical product: it now needs a SKU.
+        product_fields["sku"] = generate_sku(organization, product_fields.get("name") or product.name)
 
+    product._base_unit_changed = (
+        "unit_of_measurement" in product_fields
+        and product_fields["unit_of_measurement"] != product.unit_of_measurement
+    )
     for attr, value in product_fields.items():
         setattr(product, attr, value)
     product.clean()

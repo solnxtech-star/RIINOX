@@ -6,6 +6,9 @@ Owner & Admin). A thin HTTP layer over the subscription services: every rule
 
 from __future__ import annotations
 
+import logging
+
+from django.conf import settings
 from rest_framework import status
 from rest_framework import viewsets
 from rest_framework.decorators import action
@@ -47,6 +50,8 @@ from core.applications.users.permissions import OrganizationScopedMixin
 from core.applications.users.permissions import resolve_active_membership
 from core.helper.enums import BillingPaymentMethodStatus
 from core.helper.enums import PermissionCode
+
+logger = logging.getLogger("billing")
 
 
 def _plans():
@@ -114,9 +119,15 @@ class OrganizationBillingViewSet(OrganizationScopedMixin, viewsets.ViewSet):
         permission = self.action_permissions.get(self.action, self.manage)
         return [IsAuthenticated(), permission()]
 
+    # Commands that change the subscription: a handful per minute is plenty for a person.
+    _MANAGE_ACTIONS = frozenset({"cancel", "resume", "switch_to_free", "default_payment_method"})
+
     def get_throttles(self):
         if self.action == "checkout":
             self.throttle_scope = "billing_checkout"
+            return [ScopedRateThrottle()]
+        if self.action in self._MANAGE_ACTIONS:
+            self.throttle_scope = "billing_manage"
             return [ScopedRateThrottle()]
         return super().get_throttles()
 
@@ -254,6 +265,13 @@ class BillingWebhookView(APIView):
     def post(self, request, provider: str):
         if not is_known_provider(provider):
             raise NotFound("Unknown billing provider.")
+        allowed_ips = set(getattr(settings, "BILLING_WEBHOOK_ALLOWED_IPS", []) or [])
+        if allowed_ips:
+            # Same client-IP rule as the throttles (REST_FRAMEWORK NUM_PROXIES).
+            source_ip = self.get_throttles()[0].get_ident(request) if self.get_throttles() else ""
+            if source_ip not in allowed_ips:
+                logger.warning("billing.webhook_ip_refused provider=%s ip=%s", provider, source_ip)
+                return Response({"detail": "Forbidden."}, status=status.HTTP_403_FORBIDDEN)
         # A known but misconfigured provider (e.g. no secret key) raises
         # ImproperlyConfigured here: a loud 500 for operators, never a silent 404.
         try:

@@ -112,6 +112,6 @@ class GoogleLoginView(APIView):
         result = sign_in_with_google(
             serializer.validated_data["credential"], audit_context=AuditContext.from_request(request)
         )
-        data = build_auth_payload(result.user, CustomTokenObtainPairSerializer)
+        data = build_auth_payload(result.user, request=request)
         data["is_new_user"] = result.created
         return Response(data, status=status.HTTP_201_CREATED if result.created else status.HTTP_200_OK)

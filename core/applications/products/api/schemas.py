@@ -136,10 +136,20 @@ product_schema = extend_schema_view(
         summary="Create a New Product",
         description="""Creates a product within the tenant organization, optionally provisioning starting inventory, nested batches, bulk discounts, and unit conversions.
 
+### Selling price:
+- `customer_sale_price` is **required** and must be **more than 0**: the price of ONE base unit
+  (e.g. one bottle). Missing is `400 "Set a selling price."`; 0 or less is `400`.
+- Show the field empty with a "0.00" placeholder, not a pre-filled 0.
+- On edit it can be left out (the price stays); if sent, it must still be more than 0.
+
 ### SKU:
 - `sku` is **optional**. Leave it out (or send `""`) and a unique one is generated from the name,
   e.g. "Coca-Cola 50cl" -> `CC5-7K2Q9M` (no look-alike characters 0/O, 1/I/L).
 - A SKU you send must be unique in the organization (case-insensitive), else `400` with `errors.sku`.
+- **Services, digital and non-stock items** (`product_type` `service`, `digital`, `non_stock`) have
+  **no SKU and no barcode**: both come back `null`. Hide those fields for these types; sending one is a
+  `400` on `sku` / `barcode`. Changing a product to one of these types clears both; changing it back to
+  a physical type generates a new SKU.
 
 ### Opening stock:
 - Send `quantity_in_stock` + `warehouse_id`. `opening_stock` is **read-only**: it is filled from
