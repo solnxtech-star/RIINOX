@@ -202,11 +202,35 @@ class SaleReturnItemCreateSerializer(serializers.ModelSerializer):
 
 class SaleReturnSerializer(serializers.ModelSerializer):
     items = SaleReturnItemSerializer(many=True, read_only=True)
+    requested_by_name = serializers.SerializerMethodField()
+    reviewed_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = SaleReturn
-        fields = ['id', 'original_sale', 'organization', 'return_reason', 'refund_amount', 'refund_method', 'status', 'items']
-        read_only_fields = ['status']
+        fields = [
+            'id', 'original_sale', 'organization', 'return_reason', 'refund_amount', 'refund_method', 'status',
+            'items', 'requested_by', 'requested_by_name', 'reviewed_by', 'reviewed_by_name', 'reviewed_at',
+            'rejection_reason', 'completed_at', 'created_at',
+        ]
+        read_only_fields = fields
+
+    @staticmethod
+    def _name(user):
+        return (getattr(user, "name", "") or getattr(user, "email", "")) if user else None
+
+    def get_requested_by_name(self, obj) -> str | None:
+        return self._name(obj.requested_by)
+
+    def get_reviewed_by_name(self, obj) -> str | None:
+        return self._name(obj.reviewed_by)
+
+
+class SaleReturnRejectSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000, trim_whitespace=True)
+
+
+class SaleReturnCancelSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000, trim_whitespace=True, required=False, allow_blank=True)
 
 class SaleReturnCreateSerializer(serializers.ModelSerializer):
     items = SaleReturnItemCreateSerializer(many=True)

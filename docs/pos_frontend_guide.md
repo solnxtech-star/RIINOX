@@ -6,6 +6,9 @@ Every endpoint below is also in Swagger (`/api/docs/`) under **Carts**, **Sales*
 
 All paths start with `/api/organizations/{org_id}`. Send the JWT as usual. Ids are UUIDs.
 
+> **Update (30 Nov 2026): returns now need a manager's approval.** Existing endpoints and request bodies are
+> unchanged; responses only gained fields. See [§11](#11-returns-and-approvals) for what to add.
+
 ---
 
 ## 1. The one rule
@@ -256,3 +259,83 @@ never silently does nothing.
 - [ ] Held carts screen from `GET /carts/?status=held`, with Resume and Discard.
 - [ ] Discount and price-override controls hidden without the matching permission.
 - [ ] Re-fetch the cart when the screen regains focus.
+
+---
+
+## 11. Returns and approvals
+
+Staff ask, managers decide. A return recorded by someone with **`APPROVE_REQUESTS`** (Owner, Administrator,
+Manager, Sales Manager) applies at once, as before. Anyone else's return (e.g. a Sales Representative's) is
+saved as **pending**: no stock goes back and no money is refunded until a manager approves it.
+
+### What changed in existing endpoints
+
+| | Before | Now |
+|---|---|---|
+| `POST /sales/returns/` | Same URL and body | Same URL and body |
+| `status` in the response | Always `"pending"`, even after it applied | `pending`, `completed`, `rejected` or `cancelled` (old returns are now `completed`) |
+| Sales Representative creating a return | `403` | `201` with `status: "pending"` |
+| Response fields | | Added: `requested_by_name`, `reviewed_by_name`, `reviewed_at`, `rejection_reason`, `completed_at`, `created_at` |
+| Dashboard and report refund totals | | Only `completed` returns count, dated when they took effect |
+
+Check one thing: nothing in the frontend should treat `status: "pending"` as "done". It now means "waiting for
+a manager".
+
+### Statuses
+
+| `status` | Meaning | Badge |
+|---|---|---|
+| `pending` | Waiting for a manager. Nothing has moved. | Pending approval |
+| `completed` | Stock back and refund recorded | Completed |
+| `rejected` | A manager said no; `rejection_reason` says why. Nothing moved. | Rejected |
+| `cancelled` | The person who asked withdrew it. Nothing moved. | Cancelled |
+
+### New calls
+
+| Screen | Action | Call | Who |
+|---|---|---|---|
+| Approvals | List waiting returns | `GET /sales/returns/?status=pending` | `VIEW_SALES` |
+| Approvals | Approve | `POST /sales/returns/{id}/approve/` (no body) | `APPROVE_REQUESTS` |
+| Approvals | Reject | `POST /sales/returns/{id}/reject/` `{"reason": "No receipt, item opened"}` (reason required) | `APPROVE_REQUESTS` |
+| Return details | Cancel request | `POST /sales/returns/{id}/cancel/` `{"reason": "Customer kept the item"}` (reason optional) | The person who asked, only |
+
+Each returns the updated return, so re-render it from the response.
+
+### Show the right controls
+
+- **Return form:** if the user has `APPROVE_REQUESTS`, show "Your role can approve returns, so this takes effect
+  immediately." Otherwise show "This will wait for a manager's approval."
+- **Approve / Reject:** only on `pending` returns, only for users with `APPROVE_REQUESTS`, and not on their own
+  requests (`requested_by` is the current user).
+- **Cancel request:** only on `pending` returns where `requested_by` is the current user.
+- **Return button for Sales Representatives:** they can now request returns, so show it if it was hidden.
+
+### Notifications
+
+Nothing new to build: they arrive in the existing bell and link to the return (`resource: "sales/returns"`).
+
+| Title | Who gets it |
+|---|---|
+| Return waiting for approval | Approvers at that branch |
+| Return approved / Return rejected (with the reason) | The person who asked |
+| Return request withdrawn | Approvers at that branch ("No action needed") |
+
+### Errors
+
+| Code | Status | When |
+|---|---|---|
+| `RETURN_NOT_PENDING` | 400 | Already approved, rejected or cancelled (e.g. another manager got there first): refresh the return |
+| `RETURN_SELF_REVIEW` | 400 | Approving or rejecting your own request |
+| `RETURN_NOT_REQUESTER` | 400 | Cancelling someone else's request (a manager rejects instead) |
+| `SALE_VALIDATION_ERROR` | 400 | More than is returnable (pending requests hold their quantity), or the sale was cancelled |
+| `VALIDATION_ERROR` | 400 | Reject sent without a `reason` (`errors.reason`) |
+| `PERMISSION_DENIED` | 403 | Approve or reject without `APPROVE_REQUESTS` |
+
+### Checklist
+
+- [ ] Status badges for `pending`, `completed`, `rejected`, `cancelled`.
+- [ ] Approvals screen: `GET /sales/returns/?status=pending` with Approve, and Reject (with a reason box).
+- [ ] Cancel request button on the user's own pending returns.
+- [ ] One line on the return form: "takes effect immediately" or "will wait for a manager".
+- [ ] Return button visible to Sales Representatives.
+- [ ] On `RETURN_NOT_PENDING`, refresh the return instead of showing an error page.

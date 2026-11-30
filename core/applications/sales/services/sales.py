@@ -37,6 +37,7 @@ from core.applications.subscriptions.services.entitlements import (
     ensure_subscription_active,
 )
 from core.helper.enums import (
+    SaleReturnStatusChoices,
     SaleFulfillmentStatusChoices,
 )
 from core.applications.products.tax import TaxPolicy
@@ -409,7 +410,9 @@ def cancel_sale(
             detail={"sale_id": str(sale.pk), "cancelled_at": str(sale.cancelled_at)},
         )
 
-    if sale.returns.exists():
+    if sale.returns.exclude(
+        status__in=(SaleReturnStatusChoices.REJECTED, SaleReturnStatusChoices.CANCELLED)
+    ).exists():
         raise SaleCancellationError(
             "Cannot cancel a sale that has existing returns. Return remaining items instead.",
             detail={"sale_id": str(sale.pk)},

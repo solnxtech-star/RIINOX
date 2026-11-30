@@ -199,8 +199,8 @@ class SalesAPITest(APITestCase):
         errors = response.data.get("errors", response.data)
         self.assertIn("discount_amount", errors)
 
-    def test_sales_rep_cannot_create_sale_return(self):
-        """Sales Rep lacks CREATE_SALE_RETURN -> 403 Forbidden."""
+    def test_sales_rep_return_waits_for_a_manager(self):
+        """A Sales Rep can ask for a return, but it waits: nothing is restocked or refunded yet."""
         self.client.force_authenticate(user=self.sales_rep)
         url = self.returns_url
         data = {
@@ -216,7 +216,10 @@ class SalesAPITest(APITestCase):
             ]
         }
         response = self.client.post(url, data, format='json')
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["status"], "pending")
+        self.sale_item.refresh_from_db()
+        self.assertEqual(self.sale_item.returned_quantity, 0)
 
     # -------------------------------------------------------------------------
     # Manager Role Permissions
@@ -636,6 +639,3 @@ class SalesAPITest(APITestCase):
         self.assertIn("id", response.data)
         created = Sale.objects.get(id=response.data["id"])
         self.assertEqual(str(created.warehouse_id).replace("-", ""), str(self.location.warehouse_id).replace("-", ""))
-
-
-

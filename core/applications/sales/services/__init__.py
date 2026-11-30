@@ -13,7 +13,10 @@ from core.applications.sales.services.exceptions import (
 )
 from core.applications.sales.services.returns import (
     _returnable_amount,
+    approve_sale_return,
+    cancel_sale_return,
     create_sale_return,
+    reject_sale_return,
 )
 from core.applications.sales.services.sales import (
     _build_lines,
@@ -30,6 +33,9 @@ __all__ = [
     "create_sale",
     "cancel_sale",
     "create_sale_return",
+    "approve_sale_return",
+    "cancel_sale_return",
+    "reject_sale_return",
     "_build_lines",
     "_money",
     "_reference",

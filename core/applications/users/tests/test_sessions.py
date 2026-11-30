@@ -140,3 +140,14 @@ class SessionTests(TestCase):
         tokens = self._login()
         User.objects.filter(pk=self.user.pk).update(is_active=False)
         self.assertEqual(self._refresh(tokens["refresh"]).status_code, 401)
+
+    def test_no_never_expiring_tokens_bypass_sessions(self):
+        # The old DRF token login is gone ...
+        response = self.client.post("/api/auth-token/", {"username": "ada@shop.ng", "password": PASSWORD})
+        self.assertEqual(response.status_code, 404)
+        # ... and a DRF token, if one still exists in the database, signs nobody in.
+        from rest_framework.authtoken.models import Token
+
+        token = Token.objects.create(user=self.user)
+        response = APIClient().get("/api/users/me/", HTTP_AUTHORIZATION=f"Token {token.key}")
+        self.assertEqual(response.status_code, 401)

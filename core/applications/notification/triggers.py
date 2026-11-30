@@ -160,6 +160,44 @@ def refund_processed(sale_return, *, actor) -> None:
            data={"sale_id": str(sale.pk), "refund_amount": str(sale_return.refund_amount)})
 
 
+def return_requested(sale_return) -> None:
+    sale = sale_return.original_sale
+    notify(ev.PENDING_APPROVAL, sale_return.organization, title="Return waiting for approval",
+           message=(f"{_name(sale_return.requested_by)} asked to return items worth "
+                    f"{_money(sale_return.refund_amount, sale.organization)} on sale {sale.sale_id}."),
+           location=sale.warehouse, reference=sale_return, exclude_user=sale_return.requested_by,
+           link={"resource": "sales/returns", "query": {"id": str(sale_return.pk)}},
+           data={"sale_return_id": str(sale_return.pk), "refund_amount": str(sale_return.refund_amount)},
+           group_item=_key(sale_return.pk))
+
+
+def return_withdrawn(sale_return, *, actor, reason: str = "") -> None:
+    """The requester cancelled a pending return: the approvers who were asked no longer need to act.
+    Sent on its own (no group_item), so it never counts as another request waiting."""
+    sale = sale_return.original_sale
+    reason = f" Reason: {reason}" if reason else ""
+    notify(ev.PENDING_APPROVAL, sale_return.organization, title="Return request withdrawn",
+           message=(f"{_name(actor)} withdrew the return of "
+                    f"{_money(sale_return.refund_amount, sale.organization)} on sale {sale.sale_id}. "
+                    f"No action needed.{reason}"),
+           location=sale.warehouse, reference=sale_return, exclude_user=actor,
+           link={"resource": "sales/returns", "query": {"id": str(sale_return.pk)}},
+           data={"sale_return_id": str(sale_return.pk), "decision": "cancelled"})
+
+
+def return_decided(sale_return, *, actor, approved: bool) -> None:
+    sale = sale_return.original_sale
+    verb = "approved" if approved else "rejected"
+    reason = "" if approved else f" Reason: {sale_return.rejection_reason}"
+    notify(ev.APPROVAL_DECISION, sale_return.organization, title=f"Return {verb}",
+           message=(f"{_name(actor)} {verb} the return of "
+                    f"{_money(sale_return.refund_amount, sale.organization)} on sale {sale.sale_id}.{reason}"),
+           location=sale.warehouse, reference=sale_return,
+           extra_users=[sale_return.requested_by] if sale_return.requested_by_id else [], exclude_user=actor,
+           link={"resource": "sales/returns", "query": {"id": str(sale_return.pk)}},
+           data={"sale_return_id": str(sale_return.pk), "decision": verb})
+
+
 # --------------------------------------------------------------------------- #
 # Security
 # --------------------------------------------------------------------------- #

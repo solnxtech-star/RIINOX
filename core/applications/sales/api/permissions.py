@@ -35,11 +35,16 @@ class SaleReturnPermission(BaseTenantPermission):
     Enforces tenant boundaries and granular capabilities:
       - list / retrieve: VIEW_SALES
       - create / update: CREATE_SALE_RETURN
+      - approve / reject a pending return: APPROVE_REQUESTS
+      - cancel (withdraw) your own pending return: CREATE_SALE_RETURN
     """
 
     action_permissions: dict[str, str] = {
         "list": PermissionCode.VIEW_SALES,
         "retrieve": PermissionCode.VIEW_SALES,
+        "approve": PermissionCode.APPROVE_REQUESTS,
+        "reject": PermissionCode.APPROVE_REQUESTS,
+        "cancel": PermissionCode.CREATE_SALE_RETURN,
         "create": PermissionCode.CREATE_SALE_RETURN,
         "update": PermissionCode.CREATE_SALE_RETURN,
         "partial_update": PermissionCode.CREATE_SALE_RETURN,
@@ -59,4 +64,3 @@ class SaleReturnPermission(BaseTenantPermission):
                 return original_sale.organization
 
         return None
-

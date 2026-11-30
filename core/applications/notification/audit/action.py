@@ -21,6 +21,7 @@ class AuditAction:
     INVOICE_VOIDED = "invoice.voided"
     INVOICE_CONFIRMED = "invoice.confirmed"
     INVOICE_CREATED = "invoice.created"
+    INVOICE_UPDATED = "invoice.updated"
     INVOICE_ARCHIVED = "invoice.archived"
     INVOICE_UNARCHIVED = "invoice.unarchived"
     INVOICE_PAYMENT_RECORDED = "invoice.payment_recorded"
@@ -53,6 +54,10 @@ class AuditAction:
     SALES_ORDER_FULFILLED = "sales_order.fulfilled"
     SALES_ORDER_CANCELLED = "sales_order.cancelled"
     SALES_RETURN_CREATED = "sales_return.created"
+    SALES_RETURN_REQUESTED = "sales_return.requested"
+    SALES_RETURN_APPROVED = "sales_return.approved"
+    SALES_RETURN_REJECTED = "sales_return.rejected"
+    SALES_RETURN_CANCELLED = "sales_return.cancelled"
 
     # Customer Events
     CUSTOMER_CREATED = "customer.created"

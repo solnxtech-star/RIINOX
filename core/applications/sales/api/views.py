@@ -18,7 +18,9 @@ from core.applications.sales.api.schemas import (
 from core.applications.sales.api.serializers import (
     SaleCancelSerializer,
     SaleCreateSerializer,
+    SaleReturnCancelSerializer,
     SaleReturnCreateSerializer,
+    SaleReturnRejectSerializer,
     SaleReturnSerializer,
     SaleSerializer,
 )
@@ -28,9 +30,12 @@ from core.applications.warehouse.errors import LocationErrorCode
 from core.applications.warehouse.errors import fail as location_fail
 from core.applications.sales.services import (
     SaleCancellationError,
+    approve_sale_return,
     cancel_sale,
+    cancel_sale_return,
     create_sale,
     create_sale_return,
+    reject_sale_return,
 )
 from core.applications.users.permissions import OrganizationScopedMixin
 
@@ -152,7 +157,11 @@ class SaleReturnViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         if not user.is_authenticated or not self.organization:
             return SaleReturn.objects.none()
 
-        queryset = SaleReturn.objects.for_organization(self.organization).with_details()
+        queryset = (
+            SaleReturn.objects.for_organization(self.organization)
+            .with_details()
+            .select_related("requested_by", "reviewed_by")
+        )
         # A return belongs to the location of the sale it reverses.
         return self.scope_to_locations(queryset, field="original_sale__warehouse")
 
@@ -171,6 +180,37 @@ class SaleReturnViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         sale_return = create_sale_return(serializer.validated_data, actor=request.user)
         response_serializer = SaleReturnSerializer(sale_return, context={"request": request, "view": self})
         return Response(response_serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def approve(self, request, organization_id=None, pk=None):
+        """A manager approves a pending return: stock goes back and the refund is made now."""
+        sale_return = self.get_object()  # tenant + branch scope; 404 otherwise
+        sale_return = approve_sale_return(sale_return.pk, actor=request.user, organization=self.organization)
+        return Response(SaleReturnSerializer(sale_return, context={"request": request, "view": self}).data)
+
+    @action(detail=True, methods=["post"])
+    def reject(self, request, organization_id=None, pk=None):
+        """A manager rejects a pending return, with a reason. Nothing moves."""
+        sale_return = self.get_object()
+        serializer = SaleReturnRejectSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        sale_return = reject_sale_return(
+            sale_return.pk, actor=request.user, reason=serializer.validated_data["reason"],
+            organization=self.organization,
+        )
+        return Response(SaleReturnSerializer(sale_return, context={"request": request, "view": self}).data)
+
+    @action(detail=True, methods=["post"])
+    def cancel(self, request, organization_id=None, pk=None):
+        """The person who asked withdraws their pending return. Nothing moves."""
+        sale_return = self.get_object()
+        serializer = SaleReturnCancelSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        sale_return = cancel_sale_return(
+            sale_return.pk, actor=request.user, reason=serializer.validated_data.get("reason", ""),
+            organization=self.organization,
+        )
+        return Response(SaleReturnSerializer(sale_return, context={"request": request, "view": self}).data)
 
     def update(self, request, *args, **kwargs):
         return Response(

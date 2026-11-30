@@ -14,6 +14,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.test import APIClient
@@ -35,7 +36,7 @@ from core.applications.users.services import seed_default_roles
 from core.applications.users.tests.factories import UserFactory
 from core.applications.warehouse.models import Warehouse
 from core.helper.enums import ApprovalStatusChoices
-from core.helper.enums import TransactionStatusChoices
+from core.helper.enums import SaleReturnStatusChoices
 
 
 class DashboardTests(TestCase):
@@ -107,7 +108,8 @@ class DashboardTests(TestCase):
         self._expense()
         SaleReturn.objects.create(
             original_sale=sale, organization=self.org, return_reason="Damaged",
-            refund_amount=Decimal("50.00"), status=TransactionStatusChoices.COMPLETED,
+            refund_amount=Decimal("50.00"), status=SaleReturnStatusChoices.COMPLETED,
+            completed_at=timezone.now(),
         )
         return sale
 

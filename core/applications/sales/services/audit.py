@@ -70,3 +70,29 @@ def record_sale_return_audit_event(
             **extra,
         },
     )
+
+
+def record_sale_return_decision_event(
+    sale_return: SaleReturn,
+    *,
+    action: str,
+    actor: Any = None,
+    reason: str = "",
+    previous_status: str | None = None,
+) -> None:
+    """Audit a return being requested, approved or rejected, with the status before and after."""
+    audit_record(
+        organization=sale_return.organization,
+        actor=actor,
+        action=action,
+        resource=sale_return,
+        reason=reason,
+        previous_values={"status": previous_status} if previous_status else None,
+        new_values={"status": sale_return.status},
+        metadata={
+            "sale_id": sale_return.original_sale.sale_id,
+            "refund_amount": str(sale_return.refund_amount),
+            "return_reason": sale_return.return_reason,
+            "status": sale_return.status,
+        },
+    )

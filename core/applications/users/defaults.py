@@ -198,7 +198,8 @@ DEFAULT_ROLE_PERMISSIONS: dict[str, frozenset] = {
         P.EDIT_SELLING_PRICE, P.MANAGE_CUSTOMERS, P.APPLY_DISCOUNT, P.CREATE_SALE_RETURN,
         P.VIEW_APPROVALS, P.APPROVE_REQUESTS, P.VIEW_SALES_REPORTS, P.VIEW_INVENTORY,
     }),
-    "sales-representative": frozenset(_SELLING | {P.MANAGE_CUSTOMERS}),
+    # Reps can request a return; without APPROVE_REQUESTS it waits for a manager.
+    "sales-representative": frozenset(_SELLING | {P.MANAGE_CUSTOMERS, P.CREATE_SALE_RETURN}),
     "inventory-manager": frozenset({
         P.VIEW_DASHBOARD, P.VIEW_PRODUCTS, P.VIEW_INVENTORY, P.REQUEST_STOCK_ADJUSTMENT,
         P.APPROVE_STOCK_ADJUSTMENT, P.TRANSFER_STOCK, P.VIEW_PURCHASES, P.CREATE_PURCHASE,

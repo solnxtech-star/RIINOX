@@ -453,6 +453,14 @@ class SaleFulfillmentStatusChoices(TextChoices):
     RETURNED = "returned", _("Returned")
 
 
+class SaleReturnStatusChoices(TextChoices):
+    """A return waits for approval, or takes effect at once for someone who can approve."""
+    PENDING = "pending", _("Pending approval")
+    COMPLETED = "completed", _("Completed")
+    REJECTED = "rejected", _("Rejected")
+    CANCELLED = "cancelled", _("Cancelled")  # withdrawn by the person who asked, before a decision
+
+
 class DiscountTypeChoices(TextChoices):
     PERCENTAGE = "percentage", _("Percentage")
     FIXED = "fixed", _("Fixed Amount")

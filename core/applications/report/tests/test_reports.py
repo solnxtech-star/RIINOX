@@ -44,7 +44,7 @@ from core.helper.enums import PurchasePaymentStatusChoices
 from core.helper.enums import PurchaseStatusChoices
 from core.helper.enums import ReportFormatChoices
 from core.helper.enums import ReportTypeChoice
-from core.helper.enums import TransactionStatusChoices
+from core.helper.enums import SaleReturnStatusChoices
 
 
 class ReportTests(TestCase):
@@ -220,7 +220,8 @@ class ReportTests(TestCase):
             return_reason="Damaged goods",
             refund_amount=Decimal("50.00"),
             refund_method=PaymentMethod.CASH,
-            status=TransactionStatusChoices.COMPLETED,
+            status=SaleReturnStatusChoices.COMPLETED,
+            completed_at=timezone.now(),
         )
 
         # Supplier & Purchase

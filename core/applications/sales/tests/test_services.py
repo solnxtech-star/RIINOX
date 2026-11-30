@@ -263,7 +263,7 @@ class SalesServicesTest(TestCase):
                 }
             ],
         }
-        sale_return = create_sale_return(return_data)
+        sale_return = create_sale_return(return_data, actor=self.user)
 
         # 3. Return created and audited
         self.assertIsNotNone(sale_return.id)
@@ -303,7 +303,7 @@ class SalesServicesTest(TestCase):
             "organization": self.org,
             "return_reason": "First partial return",
             "items": [{"sale_item": sale_item, "quantity": 2, "refund_amount": Decimal("100.00")}],
-        })
+        }, actor=self.user)
         sale_item.refresh_from_db()
         self.assertEqual(sale_item.returned_quantity, 2)
 
@@ -313,7 +313,7 @@ class SalesServicesTest(TestCase):
             "organization": self.org,
             "return_reason": "Final return",
             "items": [{"sale_item": sale_item, "quantity": 3, "refund_amount": Decimal("150.00")}],
-        })
+        }, actor=self.user)
         sale_item.refresh_from_db()
         self.assertEqual(sale_item.returned_quantity, 5)
 
@@ -328,7 +328,7 @@ class SalesServicesTest(TestCase):
                 "organization": self.org,
                 "return_reason": "Over return",
                 "items": [{"sale_item": sale_item, "quantity": 1, "refund_amount": Decimal("50.00")}],
-            })
+            }, actor=self.user)
 
     def test_cancel_sale_restores_inventory_and_logs_audit(self):
         """Cancelling a sale restores stock, logs compensatory ledger entries and audit events."""
@@ -431,7 +431,7 @@ class SalesServicesTest(TestCase):
             "items": [
                 {"sale_item": sale.items.first(), "quantity": 1, "refund_amount": Decimal("50.00")}
             ],
-        })
+        }, actor=self.user)
 
         with self.assertRaises(SaleCancellationError):
             cancel_sale(sale, actor=self.user, reason="Attempt cancellation after return")

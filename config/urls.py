@@ -8,7 +8,6 @@ from django.views import defaults as default_views
 from django.views.generic import TemplateView
 from drf_spectacular.views import SpectacularAPIView
 from drf_spectacular.views import SpectacularSwaggerView
-from rest_framework.authtoken.views import obtain_auth_token
 
 urlpatterns = [
     path("", TemplateView.as_view(template_name="pages/home.html"), name="home"),
@@ -147,8 +146,9 @@ urlpatterns += [
         ),
     ),
     path("api/auth/", include("core.applications.users.api.jwt")),
-    # DRF auth token
-    path("api/auth-token/", obtain_auth_token, name="obtain_auth_token"),
+    # No /api/auth-token/: DRF's never-expiring tokens would bypass sign-in sessions
+    # (idle sign-out, logout everywhere, revocation on password change). Log in with
+    # /api/auth/jwt/login/ or /api/auth/google/.
     path("api/schema/", SpectacularAPIView.as_view(), name="api-schema"),
     path(
         "api/docs/",

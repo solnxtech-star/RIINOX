@@ -69,7 +69,7 @@ from core.helper.enums import InvoiceStatusChoices
 from core.helper.enums import ProductStatusChoices
 from core.helper.enums import PurchaseStatusChoices
 from core.helper.enums import SalePaymentStatusChoices
-from core.helper.enums import TransactionStatusChoices
+from core.helper.enums import SaleReturnStatusChoices
 from core.helper.enums import TransactionTypeChoices
 from core.helper.org_time import day_range
 
@@ -239,18 +239,20 @@ def cost_of_goods_sold(ctx, start: date, end: date) -> Decimal:
     return -_sum(movements, _MOVED_COST)
 
 
+def _all_returns(ctx):
+    """Every return the viewer may see, whatever its status (for the activity feed)."""
+    return ctx.scoped(SaleReturn.objects.filter(organization=ctx.organization), "original_sale__warehouse")
+
+
 def _sale_returns(ctx):
-    return ctx.scoped(
-        SaleReturn.objects.filter(organization=ctx.organization).exclude(
-            status__in=(TransactionStatusChoices.FAILED, TransactionStatusChoices.REVERSED)
-        ),
-        "original_sale__warehouse",
-    )
+    """Returns that took effect. A return waiting for approval (or rejected) moved no money or stock."""
+    return _all_returns(ctx).filter(status=SaleReturnStatusChoices.COMPLETED)
 
 
 def refunds_total(ctx, start: date, end: date) -> Decimal:
+    # Dated when the refund happened (approval), not when it was asked for.
     lo, hi = day_range(start, end, ctx.tz)
-    return _sum(_sale_returns(ctx).filter(created_at__gte=lo, created_at__lt=hi), F("refund_amount"))
+    return _sum(_sale_returns(ctx).filter(completed_at__gte=lo, completed_at__lt=hi), F("refund_amount"))
 
 
 def _expenses(ctx):
@@ -638,10 +640,10 @@ def _sale_status(sale: Sale) -> str:
 
 
 _RETURN_STATUS = {
-    TransactionStatusChoices.COMPLETED: "successful",
-    TransactionStatusChoices.PENDING: "pending",
-    TransactionStatusChoices.FAILED: "failed",
-    TransactionStatusChoices.REVERSED: "cancelled",
+    SaleReturnStatusChoices.COMPLETED: "successful",
+    SaleReturnStatusChoices.PENDING: "pending",
+    SaleReturnStatusChoices.REJECTED: "cancelled",
+    SaleReturnStatusChoices.CANCELLED: "cancelled",
 }
 _PURCHASE_STATUS = {
     PurchaseStatusChoices.RECEIVED: "successful",
@@ -672,7 +674,7 @@ def recent_transactions(ctx: DashboardContext, limit: int) -> dict:
     in_period = {"created_at__gte": lo, "created_at__lt": hi}
 
     sales = ctx.scoped(Sale.objects.filter(organization=ctx.organization, **in_period), "warehouse")
-    returns = _sale_returns(ctx).filter(**in_period)
+    returns = _all_returns(ctx).filter(**in_period)
     purchases = ctx.scoped(
         Purchase.objects.filter(organization=ctx.organization, **in_period).exclude(status=PurchaseStatusChoices.DRAFT),
         "warehouse",

@@ -140,8 +140,11 @@ class NotificationTests(NotificationTestBase):
             adjustment = request_stock_adjustment(
                 product=self.product, warehouse=self.lekki, quantity_change=-1, user=self.staff
             )
-        # Owner, admin and the Lekki inventory manager; not Ikeja's, not the requester.
-        self.assertEqual(self._recipients("pending_approval"), {self.owner.pk, self.admin.pk, self.inv_lekki.pk})
+        # Owner, admin, the manager and the Lekki inventory manager; not Ikeja's, not the requester.
+        self.assertEqual(
+            self._recipients("pending_approval"),
+            {self.owner.pk, self.admin.pk, self.manager.pk, self.inv_lekki.pk},
+        )
 
         with self.captureOnCommitCallbacks(execute=True):
             approve_stock_adjustment(adjustment.pk, self.inv_lekki)

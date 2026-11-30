@@ -16,7 +16,9 @@ from core.helper.serializer_fields import UNIT_NAMES_NOTE
 from core.applications.sales.api.serializers import (
     SaleCancelSerializer,
     SaleCreateSerializer,
+    SaleReturnCancelSerializer,
     SaleReturnCreateSerializer,
+    SaleReturnRejectSerializer,
     SaleReturnSerializer,
     SaleSerializer,
 )
@@ -497,6 +499,9 @@ sale_return_viewset_schema = extend_schema_view(
             "- Read operations do NOT consume monthly transaction allowances (`max_transactions_per_month`).\n\n"
             "### Location access\n"
             "A return belongs to the location of its original sale; `?location=` filters by it.\n\n"
+            "### Approvals screen\n"
+            "`?status=pending` lists returns waiting for a manager. Statuses: `pending`, `completed`, `rejected`, "
+            "`cancelled` (withdrawn by the person who asked).\n\n"
             + LOCATION_ACCESS_NOTE
         ),
         parameters=[LOCATION_FILTER_PARAM],
@@ -529,14 +534,21 @@ sale_return_viewset_schema = extend_schema_view(
     ),
     create=extend_schema(
         tags=["Sales"],
-        summary="Create Sale Return (Restock & Refund)",
+        summary="Create Sale Return (request, or apply at once for approvers)",
         description=(
             "### Overview\n"
             "Creates a new customer return against an original sale, specifying items returned, refund amounts, "
             "item conditions, and restock actions (PRD §16, §26).\n\n"
+            "### Staff ask, managers decide\n"
+            "- Callers holding **`APPROVE_REQUESTS`** (Owner, Administrator, Manager, Sales Manager...): the return "
+            "**completes at once** (`status: completed`): stock back, refund recorded.\n"
+            "- Everyone else (e.g. Sales Representatives): the return is saved as **`status: pending`**. Nothing "
+            "moves (no stock, no refund) until a manager calls `approve` or `reject`. Approvers are notified.\n"
+            "- Quantities in pending returns are held: the same unit can't be asked for twice.\n"
+            "- The frontend can show \"Your role can approve returns, so this takes effect immediately\" when the "
+            "user holds `APPROVE_REQUESTS`, and \"This will wait for a manager\" otherwise.\n\n"
             "### Required Permissions & Access Control (PRD §28, §55)\n"
-            "- Requires **`CREATE_SALE_RETURN`** permission in the target organization.\n"
-            "- Roles without return authorization (e.g. standard Sales Representatives) receive HTTP 403 Forbidden.\n"
+            "- Requires **`CREATE_SALE_RETURN`** permission in the target organization (Sales Representatives have it).\n"
             "- If `organization` is omitted from the request body, tenant scope is automatically resolved from `original_sale.organization`.\n"
             "- The original sale's location must be one of the caller's locations (`403 LOCATION_ACCESS_DENIED`).\n\n"
             "### Plan Limits & Subscription Invariants (PRD §10, §52)\n"
@@ -563,6 +575,63 @@ sale_return_viewset_schema = extend_schema_view(
             401: UNAUTHENTICATED_RESPONSE,
             402: PLAN_LIMIT_EXCEEDED_RESPONSE,
             403: FORBIDDEN_RESPONSE,
+        },
+    ),
+    approve=extend_schema(
+        tags=["Sales"],
+        summary="Approve a pending return",
+        description=(
+            "A manager approves a `pending` return. It completes now: returned quantities update, stock goes back "
+            "(per `restock_action`), the refund is recorded, and the requester is notified.\n\n"
+            "- Requires **`APPROVE_REQUESTS`**. No request body.\n"
+            "- `400 RETURN_NOT_PENDING`: already approved or rejected.\n"
+            "- `400 RETURN_SELF_REVIEW`: nobody approves their own return.\n"
+            "- `400 SALE_VALIDATION_ERROR`: the sale was cancelled since, or the quantity is no longer returnable."
+        ),
+        request=None,
+        responses={
+            200: OpenApiResponse(response=SaleReturnSerializer, description="Return approved and completed."),
+            400: OpenApiResponse(response=CodeDetailErrorSerializer, description="Not pending, own request, or not returnable."),
+            401: UNAUTHENTICATED_RESPONSE,
+            403: FORBIDDEN_RESPONSE,
+            404: NOT_FOUND_RESPONSE,
+        },
+    ),
+    reject=extend_schema(
+        tags=["Sales"],
+        summary="Reject a pending return",
+        description=(
+            "A manager rejects a `pending` return with a reason. Nothing moves; the held quantity is freed and "
+            "the requester is notified with the reason.\n\n"
+            "- Requires **`APPROVE_REQUESTS`**. Body: `{\"reason\": \"No receipt, item opened\"}` (required).\n"
+            "- `400 RETURN_NOT_PENDING`, `400 RETURN_SELF_REVIEW` as for approve."
+        ),
+        request=SaleReturnRejectSerializer,
+        responses={
+            200: OpenApiResponse(response=SaleReturnSerializer, description="Return rejected."),
+            400: OpenApiResponse(response=CodeDetailErrorSerializer, description="Missing reason, not pending, or own request."),
+            401: UNAUTHENTICATED_RESPONSE,
+            403: FORBIDDEN_RESPONSE,
+            404: NOT_FOUND_RESPONSE,
+        },
+    ),
+    cancel=extend_schema(
+        tags=["Sales"],
+        summary="Cancel (withdraw) your pending return",
+        description=(
+            "The person who asked for a `pending` return withdraws it, e.g. the customer changed their mind. "
+            "Nothing moves and the held quantity is freed. Approvers are not asked any more.\n\n"
+            "- Requires **`CREATE_SALE_RETURN`**, and only the requester can cancel. Body: `{\"reason\": \"...\"}` (optional).\n"
+            "- `400 RETURN_NOT_REQUESTER`: someone else's return (a manager rejects it instead).\n"
+            "- `400 RETURN_NOT_PENDING`: already approved, rejected or cancelled."
+        ),
+        request=SaleReturnCancelSerializer,
+        responses={
+            200: OpenApiResponse(response=SaleReturnSerializer, description="Return cancelled."),
+            400: OpenApiResponse(response=CodeDetailErrorSerializer, description="Not yours, or not pending."),
+            401: UNAUTHENTICATED_RESPONSE,
+            403: FORBIDDEN_RESPONSE,
+            404: NOT_FOUND_RESPONSE,
         },
     ),
     update=extend_schema(

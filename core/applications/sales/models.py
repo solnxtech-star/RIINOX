@@ -8,6 +8,7 @@ from core.helper.enums import (
     TransactionStatusChoices,
     SalePaymentStatusChoices,
     SaleFulfillmentStatusChoices,
+    SaleReturnStatusChoices,
     DiscountTypeChoices,
     RefundMethodChoices,
     ItemConditionChoices,
@@ -173,12 +174,24 @@ class SaleReturn(TimeBasedModel):
         max_length=20, choices=RefundMethodChoices.choices, default=RefundMethodChoices.ORIGINAL_PAYMENT
     )
     status = models.CharField(
-        max_length=20, choices=TransactionStatusChoices.choices, default=TransactionStatusChoices.PENDING
+        max_length=20, choices=SaleReturnStatusChoices.choices, default=SaleReturnStatusChoices.PENDING
     )
+    # Approval trail: who asked, who decided, and when the return took effect.
+    # Stock goes back and money is refunded at completion, not at the request.
+    requested_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    reviewed_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    rejection_reason = models.TextField(blank=True, default="")
+    completed_at = models.DateTimeField(null=True, blank=True)
 
     class Meta(auto_prefetch.Model.Meta):
         verbose_name = _("Sale Return")
         verbose_name_plural = _("Sale Returns")
+        indexes = [models.Index(fields=["organization", "status"], name="salereturn_org_status_idx")]
 
 
 class SaleReturnItem(TimeBasedModel):

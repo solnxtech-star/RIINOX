@@ -813,7 +813,7 @@ def refund_report(
     lower_bound, upper_bound = day_range(period.start, period.end, ctx.tz)
     returns_qs = (
         _sale_returns(ctx)
-        .filter(created_at__gte=lower_bound, created_at__lt=upper_bound)
+        .filter(completed_at__gte=lower_bound, completed_at__lt=upper_bound)
         .select_related("original_sale")
         .prefetch_related("original_sale__invoices")
         .order_by("-refund_amount", "-created_at")
@@ -821,7 +821,7 @@ def refund_report(
 
     daily_refunds = {
         row["slot"].date() if isinstance(row["slot"], datetime) else row["slot"]: row["total"]
-        for row in returns_qs.annotate(slot=TruncDate("created_at", tzinfo=ctx.tz))
+        for row in returns_qs.annotate(slot=TruncDate("completed_at", tzinfo=ctx.tz))
         .values("slot")
         .annotate(total=Coalesce(Sum("refund_amount"), Value(ZERO), output_field=MONEY))
     }
@@ -848,7 +848,7 @@ def refund_report(
                 "invoice_number": first_invoice.invoice_number if first_invoice else sale_return.original_sale.sale_id,
                 "reason": sale_return.return_reason,
                 "amount": _money(sale_return.refund_amount),
-                "date": sale_return.created_at.astimezone(ctx.tz).date().isoformat(),
+                "date": sale_return.completed_at.astimezone(ctx.tz).date().isoformat(),
             }
         )
 

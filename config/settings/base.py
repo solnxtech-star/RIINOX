@@ -369,8 +369,9 @@ SOCIALACCOUNT_FORMS = {"signup": "core.applications.users.forms.UserSocialSignup
 # django-rest-framework - https://www.django-rest-framework.org/api-guide/settings/
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
+        # Session-backed JWTs only (users.sessions). DRF's TokenAuthentication is deliberately
+        # absent: its tokens never expire and would bypass every session rule.
         "core.helper.authentications.CustomJWTAuthentication",
-        "rest_framework.authentication.TokenAuthentication",
     ),
     "DEFAULT_PERMISSION_CLASSES": ("rest_framework.permissions.IsAuthenticated",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
