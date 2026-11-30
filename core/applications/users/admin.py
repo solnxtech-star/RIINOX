@@ -74,13 +74,37 @@ class UserAdmin(auth_admin.UserAdmin):
         (_("Important dates"), {"fields": ("last_login", "date_joined")}),
     )
     list_display = [
-        "id", "email", "name", "is_active",
+        "id", "email", "name", "organizations", "is_active",
         "is_verified", "is_staff", "is_superuser", "date_joined"
     ]
     list_filter = ["is_active", "is_verified", "is_staff", "is_superuser"]
-    search_fields = ["email", "name"]
+    # Organization name finds every member of it (Django de-duplicates multi-valued lookups).
+    search_fields = ["email", "name", "memberships__organization__name"]
     ordering = ["id"]
     inlines = [UserMembershipInline]
+
+    def get_queryset(self, request):
+        # One extra query for the whole page, not one per user.
+        return super().get_queryset(request).prefetch_related(
+            Prefetch(
+                "memberships",
+                queryset=Membership.objects.select_related("organization", "role").order_by("organization__name"),
+                to_attr="admin_memberships",
+            )
+        )
+
+    @admin.display(description=_("Organizations"))
+    def organizations(self, obj):
+        """Each organization with the user's role, e.g. "Mama Ngozi Stores (Owner)"; inactive ones marked."""
+        memberships = getattr(obj, "admin_memberships", None)
+        if memberships is None:
+            memberships = obj.memberships.select_related("organization", "role")
+        if not memberships:
+            return "-"
+        return ", ".join(
+            f"{m.organization.name} ({m.role.name if m.role else 'no role'})" + ("" if m.is_active else " [inactive]")
+            for m in memberships
+        )
 
     def get_inlines(self, request, obj):
         # Like Django's own user admin, adding is a two-step flow: create the
