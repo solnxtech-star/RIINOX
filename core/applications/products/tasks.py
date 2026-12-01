@@ -40,3 +40,43 @@ def index_missing_images(limit: int = BATCH) -> int:
     if ids:
         logger.info("image_search.backfill queued=%s", len(ids))
     return len(ids)
+
+
+# --------------------------------------------------------------------------- #
+# Product import (only queued when settings.BACKGROUND_WORKER_ENABLED is true)
+# --------------------------------------------------------------------------- #
+@shared_task(
+    name="products.run_product_import",
+    acks_late=True,  # a worker killed mid-import gets the job redelivered (re-running is safe)
+    soft_time_limit=15 * 60,
+    time_limit=16 * 60,
+)
+def run_product_import(job_id: str) -> None:
+    """Import a queued file. The job records the outcome; the person who started it is notified."""
+    from core.applications.products.importer import run_job
+
+    run_job(job_id)
+
+
+@shared_task(name="products.process_import_images", acks_late=True, soft_time_limit=4 * 60, time_limit=5 * 60)
+def process_import_images(job_id: str) -> int:
+    """
+    Fetch the next batch of an import's photos, then queue itself again until none are left.
+    Short batches keep the queue fair: one shop's 5,000 photos don't hold up another's 20.
+    """
+    from django.conf import settings
+
+    from core.applications.products import import_images
+    from core.applications.products.models import ProductImport
+
+    job = ProductImport.objects.filter(pk=job_id).first()
+    if job is None:
+        return 0
+    result = import_images.process_batch(
+        job, size=max(settings.PRODUCT_IMPORT_IMAGE_BATCH_SIZE, 25), budget_seconds=3 * 60
+    )
+    if result.more_due_now:
+        process_import_images.delay(job_id)
+    elif result.retry_in is not None:
+        process_import_images.apply_async((job_id,), countdown=result.retry_in)
+    return result.processed

@@ -22,6 +22,7 @@ from core.applications.inventory.api.serializers import InventorySummarySerializ
 from core.applications.inventory.services import get_inventory_summary
 from core.applications.products.api.serializers import (
     ImageSearchSerializer,
+    ProductImportSerializer,
     AttributeOptionSerializer,
     ProductAttributeSerializer,
     BrandSerializer,
@@ -55,6 +56,9 @@ from core.applications.notification.audit.services import record as audit_record
 from core.applications.notification.audit.context import AuditContext
 from core.applications.notification.audit.action import AuditAction
 from core.applications.warehouse.access import parse_location_param
+from core.applications.warehouse.models import Warehouse
+from core.applications.products import importer
+from django.http import HttpResponse
 
 _TRUE = {"true", "1", "yes"}
 _FALSE = {"false", "0", "no"}
@@ -116,7 +120,13 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
             qs = qs.filter(product_type=product_type)
         warehouse_param = self.request.query_params.get("warehouse")
         if warehouse_param:
-            qs = qs.filter(inventory_records__warehouse_id=warehouse_param).distinct()
+            # EXISTS instead of a join + DISTINCT over every product column (same products).
+            from django.db.models import Exists
+            from django.db.models import OuterRef
+
+            from core.applications.inventory.models import Inventory
+
+            qs = qs.filter(Exists(Inventory.objects.filter(product=OuterRef("pk"), warehouse_id=warehouse_param)))
 
         # Stock per location (PRD §35): the catalogue is organization-wide, stock is
         # summed over the caller's locations, or one location with ?location=.
@@ -294,9 +304,115 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
             })
         return Response({"results": results})
 
+    @extend_schema(
+        tags=["Products"],
+        summary="Import products from a spreadsheet (preview, then import)",
+        description=(
+            "Upload a **CSV or .xlsx** file (e.g. a Google Form response sheet: File > Download > CSV). "
+            "5 MB per file; 500 rows without a background worker, 5,000 with one.\n\n"
+            "**Photos:** an Image / Photo column (or any heading with 'photo' or 'image') holding links: Google "
+            "Drive links (shared as 'Anyone with the link') or any public https image. Several per cell, "
+            "comma-separated, up to 10. A bad link is a row `warning`, never an error: the product is "
+            "imported without it. Photos are fetched after the import (see `.../products/imports/{id}/`).\n\n"
+            "**Background worker** (`BACKGROUND_WORKER_ENABLED`): the import answers `202` with "
+            "`import_id`; the worker imports it and notifies the person who started it. Without a worker it "
+            "answers as below, plus `import_id` and `images` (photo progress); then call "
+            "`.../imports/{id}/process-images/` until the photos are done.\n\n"
+            "**Two steps, same call:**\n"
+            "1. `dry_run=true` (default): checks every row, saves nothing. Show the result as a preview.\n"
+            "2. `dry_run=false`: checks again and imports all ready rows in one go. If any row has a problem, "
+            "nothing is imported (`400 IMPORT_HAS_ERRORS`) unless `skip_invalid=true`.\n\n"
+            "**Columns** (headings are matched loosely, case and punctuation ignored; other columns are ignored "
+            "and listed in `columns.ignored`): Name*, Selling price*, Cost price, Category, Brand, Unit, Type, "
+            "Opening quantity, Minimum stock, SKU, Barcode, Description. Prices accept `2500`, `2,500.00`, "
+            "`N2500`. Download the template from `GET .../products/import/template/`.\n\n"
+            "**Rules** are the same as adding a product by hand: a price is required, SKUs are generated, "
+            "services/digital/non-stock items have no SKU, barcode or stock, plan limits apply, and the Cost price "
+            "column needs `EDIT_PRODUCT_COSTS`. Products already in the catalogue (same name or SKU) are "
+            "`skipped`, so importing the same file twice creates nothing new. Opening quantities need `location` "
+            "(a branch the user can access).\n\n"
+            "**Response:** `summary` (rows, ready, created, skipped, errors, new_categories, new_brands, "
+            "plan_room), `columns` (matched / ignored), `problems` (file-level, e.g. `IMPORT_MISSING_COLUMNS`, "
+            "`PLAN_LIMIT_REACHED`) and `rows` (each with `row`, `name`, `status`: ready | created | skipped | "
+            "error, and `errors` per field).\n\n"
+            "**Status codes:** preview `200`; import `201`; `200 IMPORT_NOTHING_NEW` if every row already "
+            "exists; `400 IMPORT_HAS_ERRORS` (body includes the report); `400 IMPORT_FILE_INVALID`, "
+            "`IMPORT_FILE_TOO_LARGE`, `IMPORT_TOO_MANY_ROWS`, `IMPORT_ROW_FAILED`; `429` after 30 imports an "
+            "hour.\n\n**Permission:** `CREATE_PRODUCT`."
+        ),
+        request={"multipart/form-data": ProductImportSerializer},
+        responses={200: OpenApiTypes.OBJECT, 201: OpenApiTypes.OBJECT, 400: OpenApiTypes.OBJECT},
+    )
+    @action(
+        detail=False, methods=["post"], url_path="import",
+        parser_classes=[MultiPartParser, FormParser], throttle_classes=[ScopedRateThrottle],
+    )
+    def import_products(self, request, *args, **kwargs):
+        """Preview (dry_run, the default) or import products from a CSV or Excel file."""
+        body = ProductImportSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        options = importer.ImportOptions(
+            dry_run=body.validated_data["dry_run"],
+            create_missing=body.validated_data["create_missing"],
+            skip_invalid=body.validated_data["skip_invalid"],
+        )
+        location_id = body.validated_data.get("location")
+        if location_id:
+            options.location = get_object_or_404(Warehouse, pk=location_id, organization=self.organization)
+            self.location_scope.require(options.location)
+
+        upload = body.validated_data["file"]
+        if options.dry_run:
+            try:
+                report = importer.preview(self.organization, request.user, upload, options)
+            except importer.ImportFileError as exc:
+                return Response({"code": exc.code, "detail": exc.message}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(report.as_dict(), status=status.HTTP_200_OK)
+
+        try:
+            job, report = importer.start_import(
+                self.organization, request.user, upload, options, context=AuditContext.from_request(request)
+            )
+        except importer.ImportFileError as exc:
+            return Response({"code": exc.code, "detail": exc.message}, status=status.HTTP_400_BAD_REQUEST)
+
+        from core.applications.products.import_images import progress
+
+        if report is None:  # queued for the background worker
+            return Response(
+                {"import_id": str(job.pk), "status": job.status, "background": True,
+                 "detail": "Import queued. You'll get a notification when it's done."},
+                status=status.HTTP_202_ACCEPTED,
+            )
+        payload = {**report.as_dict(), "import_id": str(job.pk), "status": job.status,
+                   "background": job.background, "images": progress(job)}
+        if payload["summary"]["created"]:
+            return Response(payload, status=status.HTTP_201_CREATED)
+        if report.problems or report.has_errors:
+            detail = "Nothing was imported. Fix the problems listed, or leave the bad rows out."
+            return Response({"code": "IMPORT_HAS_ERRORS", "detail": detail, **payload},
+                            status=status.HTTP_400_BAD_REQUEST)
+        detail = "Nothing to import: every product in the file is already in your products."
+        return Response({"code": "IMPORT_NOTHING_NEW", "detail": detail, **payload}, status=status.HTTP_200_OK)
+
+    @extend_schema(
+        tags=["Products"],
+        summary="Download the product import template (CSV)",
+        description="Column headings plus two example rows. **Permission:** `CREATE_PRODUCT`.",
+        responses={(200, "text/csv"): OpenApiTypes.STR},
+    )
+    @action(detail=False, methods=["get"], url_path="import/template")
+    def import_template(self, request, *args, **kwargs):
+        """The CSV template: column headings plus two example rows."""
+        response = HttpResponse(importer.template_csv(), content_type="text/csv; charset=utf-8")
+        response["Content-Disposition"] = 'attachment; filename="riinox-products-template.csv"'
+        return response
+
     def get_throttles(self):
         if getattr(self, "action", None) == "search_by_image":
             self.throttle_scope = "image_search"
+        elif getattr(self, "action", None) == "import_products":
+            self.throttle_scope = "product_import"
         return super().get_throttles()
 
 

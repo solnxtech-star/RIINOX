@@ -60,6 +60,7 @@ PERMISSION_CHANGE = "permission_change"
 PENDING_APPROVAL = "pending_approval"
 APPROVAL_DECISION = "approval_decision"
 INCOMING_SALES_ORDER = "incoming_sales_order"
+PRODUCT_IMPORT = "product_import"
 
 EVENTS: dict[str, EventSpec] = {
     spec.code: spec
@@ -105,6 +106,10 @@ EVENTS: dict[str, EventSpec] = {
                   group_link={"resource": "inventory/adjustments", "query": {}}),
         EventSpec(APPROVAL_DECISION, OPERATIONS, "Approval decisions",
                   "A request was approved or rejected. The requester is always told.", ("inventory-manager",)),
+        # Only sent when imports run on the background worker; goes to the person who started it.
+        EventSpec(PRODUCT_IMPORT, OPERATIONS, "Product imports",
+                  "A product import you started (or its photos) finished in the background.", (),
+                  branch_scoped=False),
         EventSpec(INCOMING_SALES_ORDER, OPERATIONS, "Incoming Sales Orders",
                   "A new sales order arrived.", ("manager", "sales-manager"), triggered=False),
     )

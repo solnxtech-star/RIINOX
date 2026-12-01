@@ -7,7 +7,9 @@ from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F
 from django.db.models import Q
+from django.db.models.functions import Upper
 from django.utils.translation import gettext_lazy as _
 
 from core.applications.products.queryset import (
@@ -321,6 +323,12 @@ class Product(TimeBasedModel):
         verbose_name_plural = _("Products")
         unique_together = ("organization", "sku")
         ordering = ["name"]
+        indexes = [
+            # The product list: one organization, sorted by name.
+            models.Index(fields=["organization", "name"], name="product_org_name_idx"),
+            # Case-insensitive SKU check on every create/update (sku__iexact compares UPPER(sku)).
+            models.Index(F("organization"), Upper("sku"), name="product_org_sku_upper_idx"),
+        ]
 
     def clean(self):
         super().clean()
@@ -369,6 +377,9 @@ class ProductImage(TimeBasedModel):
     image = models.ImageField(
         upload_to=MediaHelper.get_image_upload_path,
     )
+    # Size in bytes, recorded at upload (storage accounting reads this instead of asking the
+    # file storage over the network). NULL for files uploaded before it existed.
+    image_size = models.BigIntegerField(null=True, blank=True, editable=False)
 
     is_primary = models.BooleanField(
         default=False,
@@ -639,3 +650,81 @@ class ProductBatch(TimeBasedModel):
         if not self.batch_number:
             self.batch_number = f"BCH-{uuid.uuid4().hex[:6].upper()}"
         super().save(*args, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Product import (products.importer): one row per real import, and the photo queue.
+# ---------------------------------------------------------------------------
+class ProductImportStatus(models.TextChoices):
+    QUEUED = "queued", _("Queued")  # waiting for the background worker
+    RUNNING = "running", _("Running")
+    COMPLETED = "completed", _("Completed")
+    FAILED = "failed", _("Failed")  # nothing was imported; `error` / `report` say why
+
+
+class ProductImport(TimeBasedModel):
+    """An import of a spreadsheet of products: its options, outcome and report. Kept as history."""
+
+    organization = auto_prefetch.ForeignKey(
+        "users.Organization", on_delete=models.CASCADE, related_name="product_imports"
+    )
+    created_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+    file_name = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=20, choices=ProductImportStatus, default=ProductImportStatus.QUEUED)
+    background = models.BooleanField(default=False, help_text=_("Run by the background worker."))
+    options = models.JSONField(default=dict, blank=True)
+    # Only the recognised columns, and only until the worker has run (then cleared).
+    rows = models.JSONField(null=True, blank=True)
+    report = models.JSONField(null=True, blank=True)
+    error_code = models.CharField(max_length=50, blank=True)
+    error = models.TextField(blank=True)
+    created_count = models.PositiveIntegerField(default=0)
+    skipped_count = models.PositiveIntegerField(default=0)
+    error_count = models.PositiveIntegerField(default=0)
+    audit_context = models.JSONField(default=dict, blank=True)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    images_finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta(auto_prefetch.Model.Meta):
+        verbose_name = _("Product Import")
+        verbose_name_plural = _("Product Imports")
+        indexes = [models.Index(fields=["organization", "-created_at"], name="product_import_org_idx")]
+
+    def __str__(self):
+        return f"{self.file_name or 'Import'} ({self.status})"
+
+
+class ProductImportImageStatus(models.TextChoices):
+    PENDING = "pending", _("Pending")
+    PROCESSING = "processing", _("Processing")
+    DONE = "done", _("Done")
+    FAILED = "failed", _("Failed")
+
+
+class ProductImportImage(TimeBasedModel):
+    """One photo link from an import, waiting to be fetched and attached to its product."""
+
+    job = auto_prefetch.ForeignKey(ProductImport, on_delete=models.CASCADE, related_name="images")
+    product = auto_prefetch.ForeignKey("products.Product", on_delete=models.CASCADE, related_name="+")
+    row = models.PositiveIntegerField()
+    position = models.PositiveSmallIntegerField(default=0)
+    url = models.URLField(max_length=2000)
+    status = models.CharField(
+        max_length=20, choices=ProductImportImageStatus, default=ProductImportImageStatus.PENDING
+    )
+    attempts = models.PositiveSmallIntegerField(default=0)
+    next_attempt_at = models.DateTimeField(null=True, blank=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    error = models.CharField(max_length=500, blank=True)
+    product_image = auto_prefetch.ForeignKey(
+        "products.ProductImage", on_delete=models.SET_NULL, null=True, blank=True, related_name="+"
+    )
+
+    class Meta(auto_prefetch.Model.Meta):
+        verbose_name = _("Product Import Image")
+        verbose_name_plural = _("Product Import Images")
+        ordering = ["row", "position"]
+        indexes = [models.Index(fields=["job", "status", "next_attempt_at"], name="import_image_queue_idx")]

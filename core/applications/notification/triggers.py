@@ -198,6 +198,41 @@ def return_decided(sale_return, *, actor, approved: bool) -> None:
            data={"sale_return_id": str(sale_return.pk), "decision": verb})
 
 
+def import_finished(job) -> None:
+    """A background import ended (completed or failed). Only its starter is told."""
+    if job.created_by_id is None:
+        return
+    if job.status == "completed":
+        title = "Import finished"
+        message = f"{job.file_name or 'Your file'}: {job.created_count} products added"
+        if job.skipped_count:
+            message += f", {job.skipped_count} already existed"
+        if job.error_count:
+            message += f", {job.error_count} rows left out"
+        message += "."
+        if job.images.exists():
+            message += " Photos are being added now."
+    else:
+        title = "Import failed"
+        message = f"{job.file_name or 'Your file'}: nothing was imported. {job.error}".strip()
+    notify(ev.PRODUCT_IMPORT, job.organization, title=title, message=message,
+           reference=job, extra_users=[job.created_by],
+           link={"resource": "products/imports", "query": {"id": str(job.pk)}},
+           data={"import_id": str(job.pk), "status": job.status, "created": job.created_count})
+
+
+def import_photos_finished(job, progress: dict) -> None:
+    if job.created_by_id is None:
+        return
+    message = f"{job.file_name or 'Your import'}: {progress['done']} photos added"
+    if progress["failed"]:
+        message += f", {progress['failed']} couldn't be fetched (see the import to retry)"
+    notify(ev.PRODUCT_IMPORT, job.organization, title="Import photos finished", message=message + ".",
+           reference=job, extra_users=[job.created_by],
+           link={"resource": "products/imports", "query": {"id": str(job.pk)}},
+           data={"import_id": str(job.pk), "photos_done": progress["done"], "photos_failed": progress["failed"]})
+
+
 # --------------------------------------------------------------------------- #
 # Security
 # --------------------------------------------------------------------------- #

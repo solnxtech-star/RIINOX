@@ -646,6 +646,64 @@ class ProductAttributeSerializer(serializers.ModelSerializer):
         return super().update(instance, validated_data)
 
 
+class ProductImportSerializer(serializers.Serializer):
+    """Upload for a product import. `dry_run` (the default) only checks; nothing is saved."""
+
+    file = serializers.FileField(help_text="CSV (comma, semicolon or tab) or .xlsx; 2 MB and 500 rows at most.")
+    dry_run = serializers.BooleanField(default=True, help_text="true: check only. false: import.")
+    create_missing = serializers.BooleanField(
+        default=True, help_text="Create categories and brands that don't exist yet."
+    )
+    skip_invalid = serializers.BooleanField(
+        default=False, help_text="Import the good rows and leave rows with problems out."
+    )
+    location = serializers.UUIDField(
+        required=False, allow_null=True, help_text="Branch for opening quantities. Needed if any row has one."
+    )
+
+
+class ProductImportJobSerializer(serializers.ModelSerializer):
+    """One import in the history list."""
+
+    created_by_name = serializers.SerializerMethodField()
+    images = serializers.SerializerMethodField()
+
+    class Meta:
+        from core.applications.products.models import ProductImport
+
+        model = ProductImport
+        fields = [
+            "id", "file_name", "status", "background", "created_by", "created_by_name",
+            "created_count", "skipped_count", "error_count", "error_code", "error",
+            "created_at", "started_at", "finished_at", "images_finished_at", "images",
+        ]
+        read_only_fields = fields
+
+    def get_created_by_name(self, obj) -> str | None:
+        user = obj.created_by
+        return (getattr(user, "name", "") or getattr(user, "email", "")) if user else None
+
+    def get_images(self, obj) -> dict:
+        return {
+            "total": getattr(obj, "images_total", 0),
+            "done": getattr(obj, "images_done", 0),
+            "failed": getattr(obj, "images_failed", 0),
+        }
+
+
+class ProductImportJobDetailSerializer(ProductImportJobSerializer):
+    """One import with its full report and photo progress."""
+
+    class Meta(ProductImportJobSerializer.Meta):
+        fields = [*ProductImportJobSerializer.Meta.fields, "options", "report"]
+        read_only_fields = fields
+
+    def get_images(self, obj) -> dict:
+        from core.applications.products.import_images import progress
+
+        return progress(obj)
+
+
 class ImageSearchSerializer(serializers.Serializer):
     """POST .../products/search-by-image/: a photo of the product (multipart, field `image`)."""
 

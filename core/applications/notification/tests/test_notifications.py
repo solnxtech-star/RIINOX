@@ -194,7 +194,7 @@ class NotificationTests(NotificationTestBase):
         data = self.client.get(url).data
         self.assertEqual([c["category"] for c in data["categories"]], ["inventory", "sales", "security", "operations"])
         events = {e["event"]: e for c in data["categories"] for e in c["events"]}
-        self.assertEqual(len(events), 13)
+        self.assertEqual(len(events), 14)  # incl. product_import
         sales = next(c for c in data["categories"] if c["category"] == "sales")
         self.assertIn("overdue_payment", [e["event"] for e in sales["events"]])
         self.assertEqual({r["slug"] for r in events["low_stock"]["recipient_roles"]}, {"inventory-manager", "manager"})

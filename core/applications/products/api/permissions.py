@@ -22,6 +22,8 @@ class ProductPermission(BaseTenantPermission):
         "summary": PermissionCode.VIEW_PRODUCTS,
         "search_by_image": PermissionCode.VIEW_PRODUCTS,
         "create": PermissionCode.CREATE_PRODUCT,
+        "import_products": PermissionCode.CREATE_PRODUCT,
+        "import_template": PermissionCode.CREATE_PRODUCT,
         "update": PermissionCode.EDIT_PRODUCT,
         "partial_update": PermissionCode.EDIT_PRODUCT,
         "destroy": PermissionCode.ARCHIVE_PRODUCT,
@@ -97,3 +99,9 @@ class AttributePermission(BaseTenantPermission):
         "retrieve": PermissionCode.VIEW_PRODUCTS,
     }
     default_permission: str = PermissionCode.MANAGE_CATEGORIES
+
+
+class ProductImportPermission(BaseTenantPermission):
+    """Import history, photo fetching and retries: all need CREATE_PRODUCT."""
+
+    default_permission: str = PermissionCode.CREATE_PRODUCT
