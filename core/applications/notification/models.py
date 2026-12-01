@@ -72,6 +72,8 @@ class Notification(TimeBasedModel):
             # The bell: one person's notifications in one organization, newest first.
             models.Index(fields=["recipient", "organization", "-created_at"], name="notif_inbox_idx"),
             models.Index(fields=["recipient", "organization", "is_read"], name="notif_unread_idx"),
+            # The 90-day purge of read notifications.
+            models.Index(fields=["read_at"], name="notif_read_purge_idx", condition=models.Q(is_read=True)),
             models.Index(fields=["organization", "notification_type", "dedupe_key", "created_at"],
                          name="notif_dedupe_idx"),
         ]

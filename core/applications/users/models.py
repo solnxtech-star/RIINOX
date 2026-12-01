@@ -10,6 +10,7 @@ from django.core.validators import MinValueValidator
 from django.db.models import CASCADE
 from django.db.models import PROTECT
 from django.db.models import SET_NULL
+from django.db.models import BigIntegerField
 from django.db.models import BooleanField
 from django.db.models import CharField
 from django.db.models import DateTimeField
@@ -295,6 +296,9 @@ class Organization(TimeBasedModel):
         null=True,
         help_text=_("Logo to display on invoices and receipts."),
     )
+    # Size in bytes, recorded at upload (storage accounting reads this instead of asking the
+    # file storage over the network). NULL for files uploaded before it existed.
+    logo_size = BigIntegerField(null=True, blank=True, editable=False)
     header_text = CharField(max_length=255, blank=True, null=True)
     footer_text = CharField(max_length=255, blank=True, null=True)
 

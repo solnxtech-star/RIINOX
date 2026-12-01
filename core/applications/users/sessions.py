@@ -5,11 +5,16 @@ A session is one sign-in on one device. It lives under three keys:
 
     auth:session:{sid}        the record: user, device, IP, created, the fingerprint
                               of the current refresh token and of the previous one.
-                              Expires at the session's absolute maximum age.
+                              Kept only a little longer than the activity key (renewed
+                              with it), never past the session's absolute maximum age:
+                              an idle-expired session leaves nothing behind for long.
     auth:session:{sid}:seen   last activity. Expires after the idle timeout, and is
                               renewed (at most once a minute) by every request, so
                               a session idle for SESSION_IDLE_TIMEOUT_MINUTES ends.
-    auth:user:{uid}:sessions  the user's session ids (log out everywhere, device list).
+    auth:session:{sid}:grace  the pair handed to a second tab refreshing at the same
+                              moment, encrypted, kept for SESSION_REFRESH_GRACE_SECONDS.
+    auth:user:{uid}:sessions  the user's session ids (log out everywhere, device list);
+                              ended sessions are pruned at each sign-in.
 
 Activity has its own key so that a request can never overwrite a refresh that is
 rotating the record at the same moment.
@@ -125,6 +130,19 @@ def _seen_key(sid: str) -> str:
     return f"{_PREFIX}{sid}:seen"
 
 
+def _grace_key(sid: str) -> str:
+    return f"{_PREFIX}{sid}:grace"
+
+
+def _record_ttl(expires_at: float) -> int:
+    """
+    How long the record is kept from now: just past the activity key (idle timeout + the touch
+    interval + a minute of slack), and never past the session's absolute end. A live session
+    renews it with its activity; a dead one is gone within minutes instead of up to 30 days.
+    """
+    return int(min(expires_at - time.time(), _idle() + _touch_every() + 60))
+
+
 def _user_key(user_id: Any) -> str:
     return f"{_USER_PREFIX}{user_id}:sessions"
 
@@ -150,16 +168,21 @@ def _locked(name: str, *, hold: int = 5, wait: float = 3.0):
 
 
 def _save(record: dict[str, Any]) -> None:
-    remaining = int(record["expires_at"] - time.time())
-    if remaining > 0:
-        cache.set(_key(record["sid"]), record, remaining)
+    ttl = _record_ttl(record["expires_at"])
+    if ttl > 0:
+        cache.set(_key(record["sid"]), record, ttl)
 
 
 def _index(user_id: Any, *, add: str | None = None, remove: set[str] | None = None) -> list[str]:
     with _locked(f"user:{user_id}"):
         sids = [sid for sid in cache.get(_user_key(user_id), []) if not remove or sid not in remove]
-        if add and add not in sids:
-            sids.append(add)
+        if add:
+            # Prune sessions that have ended (no activity key), so the index doesn't grow with
+            # every sign-in forever. One MGET for all of them.
+            alive = cache.get_many([_seen_key(sid) for sid in sids])
+            sids = [sid for sid in sids if _seen_key(sid) in alive]
+            if add not in sids:
+                sids.append(add)
         if sids:
             cache.set(_user_key(user_id), sids, _max_age())
         else:
@@ -251,20 +274,23 @@ def refresh_session(raw_refresh: str, request: Any = None) -> SessionTokens:
                 previous=record["current"],
                 current=_fingerprint(new_rid),
                 rotated_at=now,
-                grace=_encrypt(json.dumps([tokens.access, tokens.refresh])),
+                grace=None,  # now in its own key below
             )
             _save(record)
+            cache.set(_grace_key(sid), _encrypt(json.dumps([tokens.access, tokens.refresh])), _grace())
             cache.set(_seen_key(sid), now, _idle())
             return tokens
 
+        # Sessions rotated before this change keep the pair inside the record.
+        grace = cache.get(_grace_key(sid)) or record.get("grace")
         if (
             record["previous"]
             and hmac.compare_digest(presented, record["previous"])
             and record["rotated_at"]
             and now - record["rotated_at"] <= _grace()
-            and record["grace"]
+            and grace
         ):
-            access, refresh = json.loads(_decrypt(record["grace"]))  # the other tab's pair
+            access, refresh = json.loads(_decrypt(grace))  # the other tab's pair
             return SessionTokens(access=access, refresh=refresh, session_id=sid)
 
     # A retired refresh token came back: someone holds a copy. End it everywhere.
@@ -278,28 +304,33 @@ def touch_session(sid: str | None, user_id: Any) -> bool:
     """Called on every authenticated request: is the session alive? Renews idle time at most once a minute."""
     if not sid:
         return False
-    seen = cache.get(_seen_key(sid))
+    # One round trip (MGET) instead of two: this runs on every authenticated request.
+    found = cache.get_many([_seen_key(sid), _key(sid)])
+    seen, record = found.get(_seen_key(sid)), found.get(_key(sid))
     if seen is None:
         return False
-    record = cache.get(_key(sid))
     if record is None or record["user_id"] != str(user_id):
         return False
     now = time.time()
     if now - seen >= _touch_every():
         cache.set(_seen_key(sid), now, _idle())
+        ttl = _record_ttl(record["expires_at"])
+        if ttl > 0:
+            cache.touch(_key(sid), ttl)  # the record lives as long as the session is active
     return True
 
 
 def session_is_alive(sid: str | None, user_id: Any) -> bool:
     """Like touch_session but never renews (for token verification)."""
-    if not sid or cache.get(_seen_key(sid)) is None:
+    if not sid:
         return False
-    record = cache.get(_key(sid))
-    return record is not None and record["user_id"] == str(user_id)
+    found = cache.get_many([_seen_key(sid), _key(sid)])
+    record = found.get(_key(sid))
+    return found.get(_seen_key(sid)) is not None and record is not None and record["user_id"] == str(user_id)
 
 
 def end_session(sid: str, user_id: Any) -> None:
-    cache.delete_many([_key(sid), _seen_key(sid)])
+    cache.delete_many([_key(sid), _seen_key(sid), _grace_key(sid)])
     _index(user_id, remove={sid})
 
 
@@ -323,7 +354,7 @@ def revoke_all_sessions(user: Any) -> int:
     """Log the user out everywhere (logout-all, password change or reset). Returns how many ended."""
     sids = cache.get(_user_key(user.pk), [])
     for sid in sids:
-        cache.delete_many([_key(sid), _seen_key(sid)])
+        cache.delete_many([_key(sid), _seen_key(sid), _grace_key(sid)])
     cache.delete(_user_key(user.pk))
     return len(sids)
 

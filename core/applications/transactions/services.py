@@ -11,7 +11,7 @@ from django.db import transaction
 from core.applications.subscriptions.services.entitlements import (
     ensure_subscription_active,
 )
-from core.applications.subscriptions.services.usage import consume_usage
+from core.applications.subscriptions.services.usage import consume_transaction_usage
 from core.applications.transactions.models import FinancialLedgerEntry, Transaction
 from core.helper.enums import AccountNameChoices, UsageMetric
 from core.helper.money import quantize_money
@@ -58,9 +58,10 @@ def create_transaction(data: TransactionData) -> Transaction:
         location_id=getattr(data.location, "pk", data.location),
     )
 
-    # Last step: reserve one unit of the allowance. At the limit this raises PLAN_LIMIT_REACHED,
-    # and since we're inside atomic(), the insert above is undone too.
-    consume_usage(data.organization, UsageMetric.TRANSACTIONS)
+    # Count it against the monthly allowance. At the limit this raises PLAN_LIMIT_REACHED and,
+    # inside atomic(), the insert above is undone too. Nothing is locked: the count is added
+    # after commit (see consume_transaction_usage), so a shop's tills don't take turns.
+    consume_transaction_usage(data.organization)
     return created
 
 

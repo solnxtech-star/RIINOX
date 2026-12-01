@@ -167,6 +167,8 @@ AUTH_PASSWORD_VALIDATORS = [
 # https://docs.djangoproject.com/en/dev/ref/settings/#middleware
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    # Per-request memo for answers that can't change mid-request (core/helper/request_memo.py).
+    "core.helper.request_memo.RequestMemoMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
@@ -304,11 +306,22 @@ if USE_TZ:
     CELERY_TIMEZONE = TIME_ZONE
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#std:setting-broker_url
 CELERY_BROKER_URL = REDIS_URL
-# No Celery worker running yet? Set CELERY_TASK_ALWAYS_EAGER=true: background jobs (e.g. indexing
-# a product photo for search by photo) then run inside the request instead of waiting in Redis
-# for a worker that doesn't exist. Turn it off once a worker runs. Scheduled jobs (beat:
-# billing renewals, cart expiry, ...) still need a beat process or a cron job either way.
-CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=False)
+# THE switch for background work. false (default): there is no Celery worker; jobs run inside
+# the request, in small steps (e.g. product-import photos are fetched in batches the page asks
+# for). true: a Celery worker runs (`celery -A config.celery_app worker -Q celery,imports`), and
+# slow jobs (imports, photo downloads) are queued and run there, with retries and notifications.
+# Flipping it needs no code change. Scheduled jobs (beat: billing renewals, cart expiry, ...)
+# still need a beat process or a cron job either way.
+BACKGROUND_WORKER_ENABLED = env.bool("BACKGROUND_WORKER_ENABLED", default=False)
+# Follows the switch: without a worker, Celery tasks run inline instead of waiting in Redis for a
+# worker that doesn't exist. Only set CELERY_TASK_ALWAYS_EAGER yourself to override that.
+CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=not BACKGROUND_WORKER_ENABLED)
+# Slow, bulky jobs get their own queue, so a big import never delays emails or notifications.
+# At scale, run separate workers per queue (e.g. `-Q imports` on its own machines).
+CELERY_TASK_ROUTES = {
+    "products.run_product_import": {"queue": "imports"},
+    "products.process_import_images": {"queue": "imports"},
+}
 # A failing job must never fail the user's request when it runs inline.
 CELERY_TASK_EAGER_PROPAGATES = False
 # https://docs.celeryq.dev/en/stable/userguide/configuration.html#redis-backend-use-ssl
@@ -395,6 +408,8 @@ REST_FRAMEWORK = {
         "billing_manage": "20/min",
         # Search by photo runs the image model in the request: per user.
         "image_search": "30/min",
+        "product_import": "30/hour",
+        "product_import_images": "120/min",
         # Per source IP: providers deliver in bursts, forged traffic is refused at
         # signature check but still costs a request.
         "billing_webhook": "600/min",
@@ -460,6 +475,9 @@ SPECTACULAR_SETTINGS = {
     "VERSION": "1.0.0",
     "SERVE_PERMISSIONS": ["rest_framework.permissions.AllowAny"],
     "SCHEMA_PATH_PREFIX": "/api/",
+    "ENUM_NAME_OVERRIDES": {
+        "ProductImportStatusEnum": "core.applications.products.models.ProductImportStatus",
+    },
     "COMPONENT_SPLIT_REQUEST": True,
     "SWAGGER_UI_SETTINGS": {
         "persistAuthorization": True,
@@ -633,12 +651,15 @@ CELERY_BEAT_SCHEDULE = {
     "billing-period-ends": {"task": "billing.run_period_ends", "schedule": 15 * 60},
     "billing-expirations": {"task": "billing.run_expirations", "schedule": 15 * 60},
     "billing-reconciliation": {"task": "billing.run_reconciliation", "schedule": 30 * 60},
+    "billing-usage-recount": {"task": "billing.reconcile_transaction_usage", "schedule": 60 * 60},
     "billing-webhook-backlog": {"task": "billing.process_webhook_backlog", "schedule": 5 * 60},
     # Daily alerts are deduplicated per branch per day, so running every 6 hours only
     # makes sure no organization's morning is missed across timezones.
     "notifications-expiring-batches": {"task": "notifications.scan_expiring_batches", "schedule": 6 * 60 * 60},
     "notifications-overdue-invoices": {"task": "notifications.scan_overdue_invoices", "schedule": 6 * 60 * 60},
     "sales-expire-idle-carts": {"task": "sales.expire_idle_carts", "schedule": 6 * 60 * 60},
+    "retention-read-notifications": {"task": "notifications.purge_read_notifications", "schedule": 24 * 60 * 60},
+    "retention-audit-logs": {"task": "notifications.purge_expired_audit_logs", "schedule": 24 * 60 * 60},
     # Search by photo: index any product photo whose upload job failed for good.
     "products-index-missing-images": {"task": "products.index_missing_images", "schedule": 60 * 60},
 }
@@ -663,7 +684,14 @@ CHANNEL_LAYERS = {
 
 # Notification emails: "thread" = sent from the web process (no Celery worker needed),
 # "celery" = queued to a worker (retries), "sync" = inline. See notification/mailer.py.
-NOTIFICATION_EMAIL_MODE = env("NOTIFICATION_EMAIL_MODE", default="thread")
+# Follows BACKGROUND_WORKER_ENABLED; only set NOTIFICATION_EMAIL_MODE yourself to override it.
+# Retention (core/applications/notification/retention.py): read notifications 90 days after
+# reading; audit entries 7 years. Financial records follow their own rules and aren't touched.
+NOTIFICATION_READ_RETENTION_DAYS = env.int("NOTIFICATION_READ_RETENTION_DAYS", default=90)
+AUDIT_LOG_RETENTION_YEARS = env.int("AUDIT_LOG_RETENTION_YEARS", default=7)
+NOTIFICATION_EMAIL_MODE = env(
+    "NOTIFICATION_EMAIL_MODE", default="celery" if BACKGROUND_WORKER_ENABLED else "thread"
+)
 
 # ------------------------------------------------------------------------------
 # Search by photo (core.applications.products.image_search): an open-source model
@@ -676,3 +704,23 @@ IMAGE_SEARCH_EMBEDDER = "core.applications.products.image_search.OnnxEmbedder"
 IMAGE_SEARCH_AUTO_INDEX = env.bool("IMAGE_SEARCH_AUTO_INDEX", default=True)
 # CPU threads per model run. 1 suits many concurrent requests; raise for a dedicated worker.
 IMAGE_SEARCH_THREADS = env.int("IMAGE_SEARCH_THREADS", default=1)
+
+# ------------------------------------------------------------------------------
+# Product import (core.applications.products.importer / import_images)
+# Without a worker the file is imported inside the request, so files stay small; with
+# BACKGROUND_WORKER_ENABLED the worker takes bigger files.
+# ------------------------------------------------------------------------------
+PRODUCT_IMPORT_MAX_ROWS_INLINE = env.int("PRODUCT_IMPORT_MAX_ROWS_INLINE", default=500)
+PRODUCT_IMPORT_MAX_ROWS_BACKGROUND = env.int("PRODUCT_IMPORT_MAX_ROWS_BACKGROUND", default=5000)
+PRODUCT_IMPORT_MAX_FILE_MB = env.int("PRODUCT_IMPORT_MAX_FILE_MB", default=5)
+# Photos from links in the sheet (e.g. Google Form uploads in Google Drive).
+PRODUCT_IMPORT_IMAGE_MAX_MB = env.int("PRODUCT_IMPORT_IMAGE_MAX_MB", default=5)
+PRODUCT_IMPORT_IMAGE_TIMEOUT_SECONDS = env.int("PRODUCT_IMPORT_IMAGE_TIMEOUT_SECONDS", default=15)
+PRODUCT_IMPORT_IMAGE_MAX_ATTEMPTS = env.int("PRODUCT_IMPORT_IMAGE_MAX_ATTEMPTS", default=3)
+# Without a worker: how many photos one "process images" call fetches, and its time budget,
+# so a call always ends well inside the web server's timeout.
+PRODUCT_IMPORT_IMAGE_BATCH_SIZE = env.int("PRODUCT_IMPORT_IMAGE_BATCH_SIZE", default=10)
+PRODUCT_IMPORT_IMAGE_BATCH_SECONDS = env.int("PRODUCT_IMPORT_IMAGE_BATCH_SECONDS", default=20)
+# Optional allow-list of photo hosts (e.g. "drive.google.com,res.cloudinary.com"). Empty: any
+# public https host. Private and internal addresses are always refused.
+PRODUCT_IMPORT_IMAGE_ALLOWED_HOSTS = env.list("PRODUCT_IMPORT_IMAGE_ALLOWED_HOSTS", default=[])

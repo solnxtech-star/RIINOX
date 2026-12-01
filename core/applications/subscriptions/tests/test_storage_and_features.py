@@ -58,19 +58,28 @@ class StorageLimitTests(TestCase):
         self.plan.save(update_fields=["storage_limit_mb"])
         self.product = ProductFactory(organization=self.org)
 
+    # Bytes are counted after the upload commits (no lock during the upload), so each step runs
+    # its on-commit callbacks, as a real request does.
+    def _committed(self):
+        return self.captureOnCommitCallbacks(execute=True)
+
     def test_uploads_are_counted_in_bytes_and_released_on_delete(self):
-        image = ProductImage.objects.create(product=self.product, image=png(300))
+        with self._committed():
+            image = ProductImage.objects.create(product=self.product, image=png(300))
+        self.assertGreaterEqual(image.image_size, 300 * 1024)  # stored on the row
         used = counter_bytes(self.org)
         self.assertGreaterEqual(used, 300 * 1024)
         self.assertLess(used, 310 * 1024)
         self.assertEqual(get_usage(self.org, UsageMetric.STORAGE_MB), 1)  # shown in MB, rounded up
         self.assertEqual(usage_summary(self.org)["storage_mb"], {"used": 1, "limit": 1})
 
-        image.delete()
+        with self._committed():
+            image.delete()
         self.assertEqual(counter_bytes(self.org), 0)
 
     def test_upload_over_the_limit_is_refused_and_not_saved(self):
-        ProductImage.objects.create(product=self.product, image=png(700))
+        with self._committed():
+            ProductImage.objects.create(product=self.product, image=png(700))
         with self.assertRaises(BusinessRuleError) as caught:
             ProductImage.objects.create(product=self.product, image=png(400))  # 1.1 MB > 1 MB
         self.assertEqual(caught.exception.code, "PLAN_LIMIT_REACHED")
@@ -78,9 +87,11 @@ class StorageLimitTests(TestCase):
         self.assertLess(counter_bytes(self.org), BYTES_PER_MB)
 
     def test_replacing_a_file_counts_only_the_new_one(self):
-        image = ProductImage.objects.create(product=self.product, image=png(600))
-        image.image = png(200)
-        image.save()
+        with self._committed():
+            image = ProductImage.objects.create(product=self.product, image=png(600))
+        with self._committed():
+            image.image = png(200)
+            image.save()
         self.assertLess(counter_bytes(self.org), 210 * 1024)
 
     def test_unlimited_plan_never_blocks(self):
@@ -101,11 +112,57 @@ class StorageLimitTests(TestCase):
         Membership.objects.create(user=owner, organization=self.org, role=seed_default_roles(self.org)["owner"])
         client = APIClient()
         client.force_authenticate(owner)
-        ProductImage.objects.create(product=self.product, image=png(900))
+        with self._committed():
+            ProductImage.objects.create(product=self.product, image=png(900))
         url = f"/api/organizations/{self.org.pk}/products/{self.product.pk}/images/"
         response = client.post(url, {"image": png(300)}, format="multipart")
         self.assertEqual(response.status_code, 403, response.content)
         self.assertEqual(response.json()["code"], "PLAN_LIMIT_REACHED")
+
+
+class StoredSizeTests(TestCase):
+    """Deletes release the size stored on the row: the file storage is never asked."""
+
+    def setUp(self):
+        self.org = OrganizationFactory()
+        self.product = ProductFactory(organization=self.org)
+
+    def test_delete_never_asks_the_storage_for_a_size(self):
+        from unittest import mock
+
+        with self.captureOnCommitCallbacks(execute=True):
+            image = ProductImage.objects.create(product=self.product, image=png(200))
+        with mock.patch("django.core.files.storage.FileSystemStorage.size", side_effect=AssertionError("network!")),                 self.captureOnCommitCallbacks(execute=True):
+            image.delete()
+        self.assertEqual(counter_bytes(self.org), 0)
+
+    def test_a_rolled_back_upload_is_not_counted(self):
+        from django.db import transaction
+
+        with self.captureOnCommitCallbacks(execute=True):
+            try:
+                with transaction.atomic():
+                    ProductImage.objects.create(product=self.product, image=png(200))
+                    raise RuntimeError("the rest of the request failed")
+            except RuntimeError:
+                pass
+        self.assertEqual(counter_bytes(self.org), 0)
+
+    def test_backfill_fills_old_sizes_and_recounts(self):
+        import io
+
+        from django.core.management import call_command
+
+        with self.captureOnCommitCallbacks(execute=True):
+            image = ProductImage.objects.create(product=self.product, image=png(250))
+        ProductImage.objects.filter(pk=image.pk).update(image_size=None)  # as before this release
+        from core.applications.subscriptions.services.usage import set_usage
+
+        set_usage(self.org, UsageMetric.STORAGE_MB, 1)  # drifted
+        call_command("backfill_file_sizes", stdout=io.StringIO())
+        image.refresh_from_db()
+        self.assertGreaterEqual(image.image_size, 250 * 1024)
+        self.assertEqual(counter_bytes(self.org), image.image_size)
 
 
 class FeatureCatalogTests(TestCase):

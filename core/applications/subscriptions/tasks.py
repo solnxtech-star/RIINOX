@@ -60,3 +60,14 @@ def run_reconciliation() -> dict[str, int]:
 @shared_task(name="billing.process_webhook_backlog")
 def process_webhook_backlog() -> dict[str, int]:
     return _run_exclusive("webhooks")
+
+
+@shared_task(name="billing.reconcile_transaction_usage")
+def reconcile_transaction_usage() -> dict[str, int]:
+    """
+    Hourly: recount this month's transactions per organization from the Transaction table and
+    correct the monthly counters (they are added after commit, so a crash can lose one).
+    """
+    from core.applications.subscriptions.services.usage import reconcile_transaction_usage as recount
+
+    return {"corrected": recount()}

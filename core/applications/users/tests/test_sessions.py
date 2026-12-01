@@ -151,3 +151,61 @@ class SessionTests(TestCase):
         token = Token.objects.create(user=self.user)
         response = APIClient().get("/api/users/me/", HTTP_AUTHORIZATION=f"Token {token.key}")
         self.assertEqual(response.status_code, 401)
+
+
+
+class SessionStoreSizeTests(TestCase):
+    """Ended sessions must not linger in Redis (memory), while live ones behave exactly as before."""
+
+    def setUp(self):
+        cache.clear()
+        self.user = User.objects.create_user(email="ada@shop.ng", password=PASSWORD, is_verified=True, name="Ada")
+        self.client = APIClient()
+
+    def _login(self, agent="Chrome on Windows"):
+        response = self.client.post(
+            "/api/auth/jwt/login/", {"email": "ada@shop.ng", "password": PASSWORD}, format="json",
+            headers={"user-agent": agent},
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def _refresh(self, refresh):
+        return self.client.post("/api/auth/jwt/refresh/", {"refresh": refresh}, format="json")
+
+    def _sid(self, access):
+        return SessionAccessToken(access)[SESSION_CLAIM]
+
+    def test_record_is_kept_only_a_little_longer_than_activity(self):
+        import time
+
+        from core.applications.users.sessions import _idle
+        from core.applications.users.sessions import _record_ttl
+        from core.applications.users.sessions import _touch_every
+
+        thirty_days = time.time() + 30 * 86400
+        self.assertLessEqual(_record_ttl(thirty_days), _idle() + _touch_every() + 60)
+        self.assertLessEqual(_record_ttl(time.time() + 120), 120)  # never past the session's end
+
+    def test_two_tab_grace_pair_lives_in_its_own_short_key(self):
+        from core.applications.users.sessions import _grace_key
+
+        tokens = self._login()
+        sid = self._sid(tokens["access"])
+        renewed = self._refresh(tokens["refresh"]).json()
+        self.assertIsNone(cache.get(_key(sid)).get("grace"))
+        self.assertIsNotNone(cache.get(_grace_key(sid)))
+        # The second tab still gets the same pair within the window.
+        self.assertEqual(self._refresh(tokens["refresh"]).json()["refresh"], renewed["refresh"])
+        client = APIClient()
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {renewed['access']}")
+        client.post("/api/users/logout/", {}, format="json")
+        self.assertIsNone(cache.get(_grace_key(sid)))
+
+    def test_sign_in_prunes_ended_sessions_from_the_device_index(self):
+        from core.applications.users.sessions import _user_key
+
+        old = self._login("Old phone")
+        cache.delete(_seen_key(self._sid(old["access"])))  # it idled out
+        self._login("New phone")
+        self.assertEqual(len(cache.get(_user_key(self.user.pk))), 1)

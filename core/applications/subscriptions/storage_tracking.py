@@ -4,12 +4,18 @@ Count uploaded files against the plan's storage limit (Plan.storage_limit_mb).
 Model signals cover every way a file is saved (services, serializers, admin), so no
 upload path can forget the check:
 
-* before a row is saved with a NEW file, its size is reserved with
-  `consume_storage`. Over the limit, that raises PLAN_LIMIT_REACHED and the row is
-  not saved. The counter lives in the same database transaction, so a save that
-  fails later gives the space back automatically;
-* a replaced file's size is released after the new one is saved;
-* a deleted row's file size is released.
+* before a row is saved with a NEW file, its size is read from the upload itself (in memory,
+  no network) and stored on the row (`<field>_size`), and the plan's room is checked
+  (PLAN_LIMIT_REACHED stops the save before anything is uploaded);
+* the bytes are added to the counter only AFTER the transaction commits, so the counter row is
+  never locked while the file travels to the storage provider, and a failed or rolled-back
+  upload is never counted;
+* a replaced or deleted file's size is released after commit, using the size stored on the row:
+  the storage provider is never asked (that used to be an HTTP call with no timeout inside the
+  database transaction).
+
+Rows from before sizes were stored have `<field>_size` = NULL: run
+`manage.py backfill_file_sizes` once (outside any request) to fill them and recount.
 
 Only files people upload count. Files the system generates itself (report exports,
 receipt PDFs) are not the customer's doing and don't use their storage.
@@ -26,8 +32,9 @@ from django.db.models.signals import post_delete
 from django.db.models.signals import post_save
 from django.db.models.signals import pre_save
 
-from core.applications.subscriptions.services.usage import consume_storage
-from core.applications.subscriptions.services.usage import release_storage
+from core.applications.subscriptions.services.usage import add_storage_after_commit
+from core.applications.subscriptions.services.usage import check_storage_room
+from core.applications.subscriptions.services.usage import release_storage_after_commit
 
 logger = logging.getLogger("billing")
 
@@ -44,13 +51,16 @@ TRACKED_FILES: tuple[tuple[str, str, Callable[[Any], Any]], ...] = (
 _REPLACED_ATTR = "_storage_replaced_bytes"
 
 
-def _file_size(field_file: Any) -> int:
-    """Size of a stored file in bytes; 0 if there is none or the storage can't tell."""
-    if not field_file:
-        return 0
+def size_field(field_name: str) -> str:
+    """The column holding a file field's size in bytes."""
+    return f"{field_name}_size"
+
+
+def _upload_size(field_file: Any) -> int:
+    """Size of a NEW upload, from the uploaded content itself (no storage call)."""
     try:
         return int(field_file.size or 0)
-    except Exception:  # missing file, storage outage: never block a delete on accounting
+    except Exception:  # a broken upload: let the save fail on its own terms, count nothing
         logger.warning("storage_tracking.size_unknown", extra={"name": getattr(field_file, "name", "")})
         return 0
 
@@ -60,12 +70,18 @@ def _is_new_upload(field_file: Any) -> bool:
 
 
 def _make_receivers(model: Any, field_name: str, organization_of: Callable[[Any], Any]) -> None:
+    size_attr = size_field(field_name)
+
     def before_save(sender, instance, raw=False, **kwargs):
         if raw:  # loading fixtures
             return
         new_file = getattr(instance, field_name)
         if not _is_new_upload(new_file):
+            if not new_file and getattr(instance, size_attr, None):
+                setattr(instance, size_attr, None)  # file cleared
             return
+        size = _upload_size(new_file)
+        setattr(instance, size_attr, size)
         if sender is Organization and instance._state.adding:
             # A logo sent while the organization is being created: it has no
             # subscription yet to count against (later logo changes are counted).
@@ -73,16 +89,26 @@ def _make_receivers(model: Any, field_name: str, organization_of: Callable[[Any]
         organization_id = organization_of(instance)
         if organization_id is None:
             return
-        consume_storage(organization_id, _file_size(new_file))
+        check_storage_room(organization_id, size)
         if instance.pk and not instance._state.adding:
-            previous = sender.objects.filter(pk=instance.pk).only(field_name).first()
-            if previous is not None:
-                setattr(instance, _REPLACED_ATTR, _file_size(getattr(previous, field_name)))
+            previous = sender.objects.filter(pk=instance.pk).values_list(size_attr, flat=True).first()
+            setattr(instance, _REPLACED_ATTR, previous or 0)
+        setattr(instance, "_storage_added_bytes", size)
 
-    def after_save(sender, instance, raw=False, **kwargs):
+    def after_save(sender, instance, raw=False, update_fields=None, **kwargs):
+        if update_fields is not None and field_name in update_fields and size_attr not in update_fields:
+            # save(update_fields=[...]) without the size column: store it directly.
+            sender.objects.filter(pk=instance.pk).update(**{size_attr: getattr(instance, size_attr)})
+        added = getattr(instance, "_storage_added_bytes", 0)
         replaced = getattr(instance, _REPLACED_ATTR, 0)
+        if not (added or replaced):
+            return
+        organization_id = organization_of(instance)
+        if added:
+            add_storage_after_commit(organization_id, added)
+            setattr(instance, "_storage_added_bytes", 0)
         if replaced:
-            release_storage(organization_of(instance), replaced)
+            release_storage_after_commit(organization_id, replaced)
             setattr(instance, _REPLACED_ATTR, 0)
 
     def after_delete(sender, instance, **kwargs):
@@ -91,7 +117,7 @@ def _make_receivers(model: Any, field_name: str, organization_of: Callable[[Any]
         except Exception:  # parent already gone in a cascade: its counter goes with it
             return
         if organization_id is not None:
-            release_storage(organization_id, _file_size(getattr(instance, field_name)))
+            release_storage_after_commit(organization_id, getattr(instance, size_attr, None) or 0)
 
     uid = f"storage:{model._meta.label_lower}:{field_name}"
     pre_save.connect(before_save, sender=model, weak=False, dispatch_uid=f"{uid}:pre")

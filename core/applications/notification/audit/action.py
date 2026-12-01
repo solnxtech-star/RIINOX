@@ -31,6 +31,7 @@ class AuditAction:
     PRODUCT_UPDATED = "product.updated"
     PRODUCT_ARCHIVED = "product.archived"
     PRODUCT_RESTORED = "product.restored"
+    PRODUCTS_IMPORTED = "product.imported"  # one per import file
 
     # Inventory Events
     INVENTORY_ADJUSTED = "inventory.adjusted"
@@ -73,6 +74,7 @@ class AuditAction:
 
     # Notification Events
     NOTIFICATION_SETTINGS_UPDATED = "notification_settings.updated"
+    AUDIT_LOG_RETENTION_PURGED = "audit_log.retention_purged"  # the 7-year purge records itself
 
     # Location Events
     LOCATION_CREATED = "location.created"

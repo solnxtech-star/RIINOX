@@ -21,7 +21,20 @@ ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS", default=["example.com"])
 
 # DATABASES
 # ------------------------------------------------------------------------------
-DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=60)
+# Connection pool (psycopg_pool, built into Django 5.1). Under ASGI every request runs on a fresh
+# thread, so CONN_MAX_AGE could never reuse a connection: each request paid a new TCP + TLS +
+# auth handshake and idle connections piled up. The pool keeps a few open per process and lends
+# them out. Keep processes x DB_POOL_MAX_SIZE (plus the Celery worker) under the database's
+# max_connections. DB_POOL_ENABLED=false falls back to the old behaviour.
+if env.bool("DB_POOL_ENABLED", default=True):
+    DATABASES["default"]["CONN_MAX_AGE"] = 0  # required by the pool
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": env.int("DB_POOL_MIN_SIZE", default=2),
+        "max_size": env.int("DB_POOL_MAX_SIZE", default=10),
+        "timeout": env.int("DB_POOL_TIMEOUT_SECONDS", default=10),
+    }
+else:
+    DATABASES["default"]["CONN_MAX_AGE"] = env.int("CONN_MAX_AGE", default=60)
 
 # CACHES
 # ------------------------------------------------------------------------------
@@ -34,6 +47,14 @@ CACHES = {
             # Mimicking memcache behavior.
             # https://github.com/jazzband/django-redis#memcached-exceptions-behavior
             "IGNORE_EXCEPTIONS": True,
+            # Every authenticated request reads its session from Redis: a stalled connection must
+            # fail fast instead of hanging the request, and connections per process are capped.
+            "SOCKET_CONNECT_TIMEOUT": env.int("REDIS_CONNECT_TIMEOUT_SECONDS", default=2),
+            "SOCKET_TIMEOUT": env.int("REDIS_TIMEOUT_SECONDS", default=2),
+            "CONNECTION_POOL_KWARGS": {
+                "max_connections": env.int("REDIS_MAX_CONNECTIONS", default=50),
+                "retry_on_timeout": True,
+            },
         },
     },
 }

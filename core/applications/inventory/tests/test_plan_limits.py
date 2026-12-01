@@ -176,11 +176,15 @@ class PlanLimitEnforcementTests(TestCase):
             purchase_cost=5.0,
         )
 
+        # Usage is counted after each request commits (no lock held during it), so each step
+        # runs its on-commit callbacks, as separate requests would.
         # Transaction 1: Opening stock (uses 1 transaction)
-        create_opening_stock(p1, None, None, wh1, 50, self.user)
+        with self.captureOnCommitCallbacks(execute=True):
+            create_opening_stock(p1, None, None, wh1, 50, self.user)
 
         # Transaction 2: Transfer stock (uses 2nd transaction -> limit of 2 reached)
-        single_transfer_stock(wh1, wh2, p1, None, None, 10, self.user)
+        with self.captureOnCommitCallbacks(execute=True):
+            single_transfer_stock(wh1, wh2, p1, None, None, 10, self.user)
 
         # Transaction 3: Attempting another transfer or adjustment must fail with PLAN_LIMIT_REACHED
         with self.assertRaises(BusinessRuleError) as ctx:

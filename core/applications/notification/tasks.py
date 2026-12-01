@@ -118,6 +118,7 @@ def scan_overdue_invoices() -> dict[str, int]:
 
 
 def _scan_overdue_invoices() -> dict[str, int]:
+    from core.applications.notification.dispatch import already_sent
     from django.db.models import DecimalField
     from django.db.models import ExpressionWrapper
     from django.db.models import F
@@ -146,9 +147,17 @@ def _scan_overdue_invoices() -> dict[str, int]:
                 .annotate(balance=balance)
                 .filter(balance__gt=0)
                 .select_related("customer", "warehouse")
-                .order_by("due_date")[:OVERDUE_MAX_PER_ORGANIZATION]
+                .order_by("due_date")
             )
-            for invoice in invoices:
+            # Walk past invoices already reminded this window (they used to fill the first 1,000
+            # slots forever, so later overdue invoices were never alerted), and stop after
+            # OVERDUE_MAX_PER_ORGANIZATION reminders actually sent.
+            sent_here = 0
+            for invoice in invoices.iterator(chunk_size=500):
+                if sent_here >= OVERDUE_MAX_PER_ORGANIZATION:
+                    break
+                if already_sent(organization, OVERDUE_PAYMENT, f"invoice:{invoice.pk}"):
+                    continue
                 customer = getattr(invoice.customer, "name", "") or "A customer"
                 days = (today - invoice.due_date).days
                 sent = deliver(
@@ -164,7 +173,25 @@ def _scan_overdue_invoices() -> dict[str, int]:
                     dedupe_key=f"invoice:{invoice.pk}", dedupe_hours=OVERDUE_REMINDER_DAYS * 24,
                 )
                 alerted += 1 if sent else 0
+                sent_here += 1 if sent else 0
         except Exception:  # noqa: BLE001 - next organization
             failed += 1
             logger.exception("notification.overdue_scan_failed", extra={"organization_id": str(organization.pk)})
     return {"invoices_alerted": alerted, "organizations_failed": failed}
+
+
+
+@shared_task(name="notifications.purge_read_notifications")
+def purge_read_notifications() -> dict[str, int]:
+    """Daily: delete read notifications past NOTIFICATION_READ_RETENTION_DAYS (90)."""
+    from core.applications.notification.retention import purge_read_notifications as purge
+
+    return {"deleted": purge()}
+
+
+@shared_task(name="notifications.purge_expired_audit_logs")
+def purge_expired_audit_logs() -> dict[str, int]:
+    """Daily: delete audit entries past AUDIT_LOG_RETENTION_YEARS (7); the purge is itself audited."""
+    from core.applications.notification.retention import purge_expired_audit_logs as purge
+
+    return {"deleted": purge()}

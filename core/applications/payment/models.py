@@ -99,12 +99,52 @@ class ReceiptSequenceCounter(TimeBasedModel):
 
     @classmethod
     def next_receipt_number(cls, year=None):
+        """
+        R-{year}-{n}, unique across the platform.
+
+        PostgreSQL: `n` comes from a database sequence per year (payment_receipt_seq_{year}),
+        which hands out numbers without locking anything, so payments from different shops
+        never queue behind each other. Trade-off (approved): a payment that rolls back leaves
+        a gap in the numbers; every completed payment still has its own unique number.
+        Other databases (tests): the row-locked counter below.
+        """
+        from django.db import connection
+
         year = year or now().year
+        if connection.vendor == "postgresql":
+            return f"R-{year}-{str(cls._next_from_sequence(year)).zfill(4)}"
         with transaction.atomic():
             counter, _created = cls.objects.select_for_update().get_or_create(year=year)
             counter.last_sequence += 1
             counter.save(update_fields=["last_sequence"])
             return f"R-{year}-{str(counter.last_sequence).zfill(4)}"
+
+    @classmethod
+    def _next_from_sequence(cls, year: int) -> int:
+        from django.db import DatabaseError
+        from django.db import connection
+
+        name = receipt_sequence_name(year)
+        for _attempt in range(3):
+            try:
+                with transaction.atomic(), connection.cursor() as cursor:
+                    cursor.execute("SELECT nextval(%s)", [name])
+                    return cursor.fetchone()[0]
+            except DatabaseError:
+                # First payment of a new year: create the sequence, continuing from the old
+                # counter if it was used this year. IF NOT EXISTS + retry handles two payments
+                # creating it at the same moment.
+                start = (cls.objects.filter(year=year).values_list("last_sequence", flat=True).first() or 0) + 1
+                try:
+                    with transaction.atomic(), connection.cursor() as cursor:
+                        cursor.execute(f'CREATE SEQUENCE IF NOT EXISTS "{name}" START WITH {int(start)}')
+                except DatabaseError:
+                    pass
+        raise RuntimeError(f"Could not allocate a receipt number from {name}.")
+
+
+def receipt_sequence_name(year: int) -> str:
+    return f"payment_receipt_seq_{int(year)}"
 
 
 class InvoicePayment(TimeBasedModel):
@@ -166,6 +206,10 @@ class InvoicePayment(TimeBasedModel):
     class Meta(auto_prefetch.Model.Meta):
         verbose_name = _("Invoice Payment")
         verbose_name_plural = _("Invoice Payments")
+        indexes = [
+            # Payment report / dashboard: payments received in a date range (voided ones excluded).
+            models.Index(fields=["received_on"], name="invpay_received_live_idx", condition=models.Q(is_voided=False)),
+        ]
 
     def __str__(self) -> str:
         return f"Receipt for Invoice {self.invoice.invoice_number} - {self.amount}"
@@ -271,6 +315,9 @@ class PurchasePayment(TimeBasedModel):
         null=True,
         help_text=_("Receipt or proof of payment from the supplier."),
     )
+    # Size in bytes, recorded at upload (storage accounting reads this instead of asking the
+    # file storage over the network). NULL for files uploaded before it existed.
+    supporting_document_size = models.BigIntegerField(null=True, blank=True, editable=False)
     is_voided = models.BooleanField(default=False)
     voided_by = auto_prefetch.ForeignKey(
         settings.AUTH_USER_MODEL,
