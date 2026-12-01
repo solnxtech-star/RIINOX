@@ -6,7 +6,7 @@ class ProductsConfig(AppConfig):
     name = 'core.applications.products'
 
     def ready(self):
-        from django.db import transaction
+        from core.applications.products import checks  # noqa: F401  (registers startup checks)
         from django.db.models.signals import post_save
 
         from core.applications.products.models import ProductImage
@@ -20,31 +20,10 @@ class ProductsConfig(AppConfig):
             if not getattr(settings, "IMAGE_SEARCH_AUTO_INDEX", True):
                 return
             from core.applications.products.tasks import index_product_image
+            from core.helper.background import run_in_background
 
-            image_id = str(instance.pk)
-            transaction.on_commit(lambda: _queue(index_product_image, image_id))
+            # Worker: queued with retries. No worker: indexed once after commit; a failure is
+            # logged and picked up later by `manage.py build_image_index` or the hourly job.
+            run_in_background(index_product_image, str(instance.pk))
 
         post_save.connect(index_new_photo, sender=ProductImage, weak=False, dispatch_uid="products:index_new_photo")
-
-
-def _queue(task, image_id: str) -> None:
-    import logging
-
-    from django.conf import settings
-
-    logger = logging.getLogger(__name__)
-    if getattr(settings, "CELERY_TASK_ALWAYS_EAGER", False):
-        # No worker: index right here, once. Celery's eager retries would repeat a failure
-        # several times inside the upload request; instead a failure is logged and the photo is
-        # picked up later by `manage.py build_image_index` (or the hourly job, once beat runs).
-        from core.applications.products.image_search import index_image
-
-        try:
-            index_image(image_id)
-        except Exception:
-            logger.exception("image_search.index_failed image=%s", image_id)
-        return
-    try:
-        task.delay(image_id)
-    except Exception:  # a broker outage must not break the upload; the hourly job catches up
-        logger.exception("image_search.queue_failed image=%s", image_id)

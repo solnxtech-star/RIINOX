@@ -4,5 +4,17 @@ set -o errexit
 set -o pipefail
 set -o nounset
 
-
-exec celery -A config.celery_app worker -l INFO
+# One Celery worker for the whole project. Turned on with BACKGROUND_WORKER_ENABLED=true
+# (see docs/background_worker.md).
+#
+# Queues: `celery` (emails, indexing, scheduled jobs) and `imports` (product imports and
+# their photos). At scale, run separate workers per queue: CELERY_WORKER_QUEUES=imports.
+#
+# Scheduler (beat): runs INSIDE this worker by default, so one Render service does everything.
+# Beat must run exactly once: when you add a second worker, set CELERY_EMBED_BEAT=false on
+# every worker and run /start-celerybeat as its own service.
+args=(-A config.celery_app worker -l INFO -Q "${CELERY_WORKER_QUEUES:-celery,imports}")
+if [ "${CELERY_EMBED_BEAT:-true}" = "true" ]; then
+    args+=(--beat --scheduler django_celery_beat.schedulers:DatabaseScheduler)
+fi
+exec celery "${args[@]}"
