@@ -13,7 +13,11 @@ set -o nounset
 # Scheduler (beat): runs INSIDE this worker by default, so one Render service does everything.
 # Beat must run exactly once: when you add a second worker, set CELERY_EMBED_BEAT=false on
 # every worker and run /start-celerybeat as its own service.
-args=(-A config.celery_app worker -l INFO -Q "${CELERY_WORKER_QUEUES:-celery,imports}")
+# Concurrency: Celery defaults to one process per CPU it can SEE, which on a hosted container is
+# the whole host (8+), and each process loads the app (~150-250 MB with the photo model): set it
+# to fit the instance's RAM (2 on 512 MB, 4 on 1-2 GB). Recycling processes caps memory growth.
+args=(-A config.celery_app worker -l INFO -Q "${CELERY_WORKER_QUEUES:-celery,imports}"
+      --concurrency "${CELERY_WORKER_CONCURRENCY:-2}" --max-tasks-per-child "${CELERY_MAX_TASKS_PER_CHILD:-200}")
 if [ "${CELERY_EMBED_BEAT:-true}" = "true" ]; then
     args+=(--beat --scheduler django_celery_beat.schedulers:DatabaseScheduler)
 fi
