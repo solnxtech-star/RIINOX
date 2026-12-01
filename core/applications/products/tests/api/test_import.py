@@ -47,6 +47,9 @@ def xlsx_file(rows: list[list]) -> SimpleUploadedFile:
 
 class ImportTestBase(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()  # import rate limits must not carry over between tests
         self.org = OrganizationFactory()
         self.roles = seed_default_roles(self.org)
         self.owner = self._member("owner")

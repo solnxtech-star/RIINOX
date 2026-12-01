@@ -71,7 +71,7 @@ rename a heading.
 
 | Column | Also accepted | Rules |
 |---|---|---|
-| **Name** (required) | Product name, Product, Item, Item name, Title | Under 255 characters; unique in the file |
+| **Name** (required) | Product name, Product, Item, Item name, Title | Under 255 characters. See "Duplicates" below |
 | **Selling price** (required, unless `default_price` is sent) | Price, Sale price, Unit price, Retail price | More than 0. `2500`, `2,500.00`, `N2500`, `₦2,500` all work |
 | Cost price | Cost, Purchase cost, Buying price | 0 or more. Needs `EDIT_PRODUCT_COSTS` |
 | Category | Product category | Matched by name, any case. New ones created if `create_missing` |
@@ -84,6 +84,15 @@ rename a heading.
 | Barcode | EAN, UPC | Not for services, digital or non-stock items |
 | Description | Details, Notes | Free text |
 | Image link | Image, Photo, Picture, **or any heading containing "photo" / "image"** (e.g. a Google Form question "Upload a clear photo of the product") | See below |
+
+### Duplicates
+
+- **A row with a code (SKU) is identified by its code.** The same code twice in the file: the second is an
+  error ("Same code as row 4."). A code already in the catalogue: `skipped`.
+- **Two products may share a name if their codes differ** ("Lunch box" 91-15 and 91-34 are different items).
+  The later one is imported with its code added to the name, "Lunch box (91-34)", and a warning says so.
+- **A row without a code is identified by its name**: the same name twice in the file is an error; a name
+  already in the catalogue is `skipped`.
 
 ### Photo links
 

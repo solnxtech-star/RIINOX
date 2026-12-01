@@ -53,6 +53,9 @@ def sheet(text: str = SHEET) -> SimpleUploadedFile:
 
 class ImportJobBase(TestCase):
     def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()  # import rate limits must not carry over between tests
         self.org = OrganizationFactory()
         self.roles = seed_default_roles(self.org)
         self.owner = self._member("owner")
@@ -345,7 +348,7 @@ class GoogleFormExportTests(ImportJobBase):
             set(body["columns"]["matched"].values()), {"name", "image", "sku", "category", "quantity"}
         )
         self.assertEqual(body["columns"]["ignored"], ["Timestamp"])
-        self.assertEqual(body["summary"]["images"], 2)  # the 2 rows that will import
+        self.assertEqual(body["summary"]["images"], 3)  # the 3 rows that will import
         self.assertEqual(
             import_images.normalise_link("https://drive.google.com/u/0/open?usp=forms_web&id=1AbCdEfGhIjKlMnOpQr"),
             "https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQr",
@@ -363,7 +366,10 @@ class GoogleFormExportTests(ImportJobBase):
         self.assertIn("default", rows[2]["warnings"][0])  # flagged for a later price fix
         self.assertEqual(rows[3]["status"], "created")  # "1,136" read as 1136
         self.assertIn("whole number", rows[4]["errors"]["quantity"])  # "24-11" left out
-        self.assertIn("Same name as row 2", rows[5]["errors"]["name"])  # repeat left out
+        # Same name, different code: a different product. Imported, with its code added to the name.
+        self.assertEqual(rows[5]["status"], "created")
+        self.assertEqual(rows[5]["name"], "Sample Lunch Box (91-34)")
+        self.assertTrue(Product.objects.filter(organization=self.org, name="Sample Lunch Box (91-34)").exists())
 
         tote = Product.objects.get(organization=self.org, name="Sample Tote Bag")
         self.assertEqual(str(tote.customer_sale_price), "1.00")
@@ -374,3 +380,33 @@ class GoogleFormExportTests(ImportJobBase):
         from core.applications.inventory.models import Inventory
 
         self.assertEqual(Inventory.objects.filter(product=tote).aggregate(t=Sum("quantity"))["t"], 1136)
+
+
+class DuplicateRuleTests(ImportJobBase):
+    """With a code, duplicates are found by code; without one, by name."""
+
+    def _preview(self, text):
+        return {r["row"]: r for r in self.client.post(
+            self.base + "import/", {"file": sheet(text), "default_price": "1"}, format="multipart").json()["rows"]}
+
+    def test_same_code_twice_in_the_file_is_a_duplicate(self):
+        rows = self._preview("Name,SKU\nTumbler,19-6\nTumbler big,19-6\n")
+        self.assertEqual(rows[2]["status"], "ready")
+        self.assertEqual(rows[3]["errors"]["sku"], "Same code as row 2.")
+
+    def test_same_name_different_codes_are_different_products(self):
+        rows = self._preview("Name,SKU\nLunch box,91-15\nLunch box,91-34\nLunch box,91-39\n")
+        self.assertEqual([r["status"] for r in rows.values()], ["ready"] * 3)
+        self.assertEqual(rows[3]["name"], "Lunch box (91-34)")
+        self.assertEqual(rows[4]["name"], "Lunch box (91-39)")
+
+    def test_existing_code_is_skipped_but_existing_name_with_a_new_code_is_imported(self):
+        Product.objects.create(organization=self.org, name="Lunch box", sku="91-15", customer_sale_price=5)
+        rows = self._preview("Name,SKU\nLunch box,91-15\nLunch box,91-34\n")
+        self.assertEqual(rows[2]["status"], "skipped")
+        self.assertEqual(rows[3]["status"], "ready")
+        self.assertEqual(rows[3]["name"], "Lunch box (91-34)")
+
+    def test_without_codes_names_are_still_checked(self):
+        rows = self._preview("Name\nGarri\ngarri\n")
+        self.assertEqual(rows[3]["errors"]["name"], "Same name as row 2.")

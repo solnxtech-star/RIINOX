@@ -524,16 +524,30 @@ def build_report(organization: Organization, user: Any, rows: list[list[str]], o
         key = data.get("name", "").lower()
         sku_key = (data.get("sku") or "").lower()
 
+        # Duplicates: a row WITH a code (SKU) is identified by its code, so two products may share
+        # a name ("Lunch box" 91-15 and 91-34 are different items); a row without a code is
+        # identified by its name.
         if result.status != "error":
-            if key in names or (sku_key and sku_key in skus):
+            if sku_key:
+                if sku_key in skus:
+                    result.status = "skipped"
+                    result.message = "Already in your products (same code); left unchanged."
+                elif sku_key in seen_skus:
+                    result.status = "error"
+                    result.errors["sku"] = f"Same code as row {seen_skus[sku_key]}."
+                elif key in names or key in seen_names:
+                    # Same name as another product but a different code: keep both, and add the
+                    # code to this one's name so they can be told apart at the till.
+                    renamed = f"{data['name']} ({data['sku']})"[:255]
+                    data["name"] = result.name = renamed
+                    key = renamed.lower()
+                    result.warnings.append(f"Same name as another product: named \"{renamed}\" to tell them apart.")
+            elif key in names:
                 result.status = "skipped"
-                result.message = "Already in your products (same name or SKU); left unchanged."
+                result.message = "Already in your products (same name); left unchanged."
             elif key in seen_names:
                 result.status = "error"
                 result.errors["name"] = f"Same name as row {seen_names[key]}."
-            elif sku_key and sku_key in seen_skus:
-                result.status = "error"
-                result.errors["sku"] = f"Same SKU as row {seen_skus[sku_key]}."
 
         if result.status == "ready":
             for kind, known, new, label in (
