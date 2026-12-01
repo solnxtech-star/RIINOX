@@ -55,6 +55,7 @@ again, so a stale preview can't sneak bad data in.
 | `create_missing` | `true` / `false` | `true` | Create categories and brands that don't exist yet |
 | `skip_invalid` | `true` / `false` | `false` | Import the good rows and leave rows with problems out |
 | `location` | warehouse id | none | Branch for opening quantities. Needed if any row has a quantity. |
+| `default_price` | number | none | Selling price for rows without one (or a file with no price column, e.g. a Google Form that didn't ask for it). Each such row gets a `warning` so the shop can correct prices later. |
 
 Permission: `CREATE_PRODUCT` (hide the Import button without it). The **Cost price** column also needs
 `EDIT_PRODUCT_COSTS`; without it, rows with a cost are flagged.
@@ -71,7 +72,7 @@ rename a heading.
 | Column | Also accepted | Rules |
 |---|---|---|
 | **Name** (required) | Product name, Product, Item, Item name, Title | Under 255 characters; unique in the file |
-| **Selling price** (required) | Price, Sale price, Unit price, Retail price | More than 0. `2500`, `2,500.00`, `N2500`, `₦2,500` all work |
+| **Selling price** (required, unless `default_price` is sent) | Price, Sale price, Unit price, Retail price | More than 0. `2500`, `2,500.00`, `N2500`, `₦2,500` all work |
 | Cost price | Cost, Purchase cost, Buying price | 0 or more. Needs `EDIT_PRODUCT_COSTS` |
 | Category | Product category | Matched by name, any case. New ones created if `create_missing` |
 | Brand | Brand name, Manufacturer | As category |

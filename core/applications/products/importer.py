@@ -94,17 +94,17 @@ def max_file_bytes() -> int:
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "name": ("name", "product name", "product", "item", "item name", "product title", "title", "name of product"),
     "price": ("selling price", "price", "sale price", "sales price", "customer sale price", "unit price",
-              "retail price", "selling price ngn", "price ngn"),
+              "retail price", "selling price ngn", "price ngn", "product price"),
     "cost": ("cost price", "cost", "purchase cost", "purchase price", "buying price", "cost price ngn"),
-    "category": ("category", "product category", "categories"),
-    "brand": ("brand", "brand name", "manufacturer", "make"),
+    "category": ("category", "product category", "categories", "product categories"),
+    "brand": ("brand", "brand name", "manufacturer", "make", "product brand"),
     "unit": ("unit", "unit of measurement", "unit of measure", "uom", "measure"),
     "type": ("type", "product type", "item type"),
     "quantity": ("opening quantity", "quantity", "qty", "stock", "opening stock", "quantity in stock",
-                 "stock quantity", "quantity available"),
+                 "stock quantity", "quantity available", "product quantity", "product qty"),
     "min_stock": ("minimum stock", "min stock", "reorder level", "minimum stock level", "low stock level",
                   "reorder point"),
-    "sku": ("sku", "item code", "product code", "code"),
+    "sku": ("sku", "item code", "product code", "code", "product sku"),
     "barcode": ("barcode", "bar code", "ean", "upc"),
     "description": ("description", "details", "product description", "notes"),
     "image": ("image", "images", "image link", "image links", "image url", "image urls", "photo", "photos",
@@ -153,6 +153,9 @@ class ImportOptions:
     create_missing: bool = True  # create categories / brands that don't exist yet
     skip_invalid: bool = False  # import the good rows and leave the bad ones out
     location: Any = None  # Warehouse for opening quantities
+    # Used for rows with no price (or a file with no price column). Each such row gets a warning,
+    # so the shop can find and correct them later.
+    default_price: Decimal | None = None
 
 
 @dataclass
@@ -356,7 +359,9 @@ def _whole_number(text: str) -> int:
     return int(value)
 
 
-def _check_row(number: int, cells: dict[str, str], *, can_set_costs: bool) -> RowResult:
+def _check_row(
+    number: int, cells: dict[str, str], *, can_set_costs: bool, default_price: Decimal | None = None
+) -> RowResult:
     result = RowResult(row=number, name=cells.get("name", "")[:255])
     errors = result.errors
     data = result.data
@@ -369,7 +374,10 @@ def _check_row(number: int, cells: dict[str, str], *, can_set_costs: bool) -> Ro
     data["name"] = name
 
     price_text = cells.get("price", "")
-    if not price_text:
+    if not price_text and default_price is not None:
+        data["customer_sale_price"] = default_price
+        result.warnings.append(f"No price: set to the default {default_price}. Update it before selling.")
+    elif not price_text:
         errors["price"] = "Set a selling price."
     else:
         try:
@@ -489,7 +497,8 @@ def build_report(organization: Organization, user: Any, rows: list[list[str]], o
     by_index, matched, ignored = match_columns(header)
     problems: list[dict[str, str]] = []
 
-    missing = [fld for fld in REQUIRED_COLUMNS if fld not in by_index.values()]
+    required = [f for f in REQUIRED_COLUMNS if not (f == "price" and options.default_price is not None)]
+    missing = [fld for fld in required if fld not in by_index.values()]
     if missing:
         wanted = {"name": "Name", "price": "Selling price"}
         problems.append({
@@ -510,7 +519,7 @@ def build_report(organization: Organization, user: Any, rows: list[list[str]], o
     for offset, raw in enumerate(body):
         number = offset + 2  # the header is row 1
         cells = {fld: (raw[i].strip() if i < len(raw) else "") for i, fld in by_index.items()}
-        result = _check_row(number, cells, can_set_costs=can_set_costs)
+        result = _check_row(number, cells, can_set_costs=can_set_costs, default_price=options.default_price)
         data = result.data
         key = data.get("name", "").lower()
         sku_key = (data.get("sku") or "").lower()
@@ -611,6 +620,7 @@ def start_import(
             "create_missing": options.create_missing,
             "skip_invalid": options.skip_invalid,
             "location_id": str(options.location.pk) if options.location is not None else None,
+            "default_price": str(options.default_price) if options.default_price is not None else None,
         },
         audit_context=_context_dict(context),
     )
@@ -652,6 +662,7 @@ def run_job(job_id: str) -> None:
         dry_run=False,
         create_missing=job.options.get("create_missing", True),
         skip_invalid=job.options.get("skip_invalid", False),
+        default_price=Decimal(job.options["default_price"]) if job.options.get("default_price") else None,
     )
     location_id = job.options.get("location_id")
     if location_id:

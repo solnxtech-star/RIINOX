@@ -316,3 +316,61 @@ class WorkerSettingsTests(TestCase):
         compact = _compact(rows)
         self.assertEqual(compact, [["Product name", "Price"], ["Milk", "2500"]])  # no respondent emails stored
         self.assertEqual(set(match_columns(compact[0])[0].values()), {"name", "price"})
+
+
+# The shape of a real Google Form export: headings with line breaks, no price column,
+# account-prefixed Drive links, "1,136" quantities, a swapped quantity, repeated rows.
+FORM_EXPORT = (
+    '"Timestamp","Product Name\n","Product Image","Product Code\n","Product categories\n","Product quantity\n"\n'
+    '"2026/09/09 4:33:11 PM GMT+1","Sample Lunch Box","https://drive.google.com/u/0/open?usp=forms_web&id=1AbCdEfGhIjKlMnOpQr","91-46","LunchBox","176"\n'
+    '"2026/09/09 4:44:58 PM GMT+1","Sample Tote Bag","https://drive.google.com/u/0/open?usp=forms_web&id=1ZyXwVuTsRqPoNmLkJi","72-9/72-10","Bag","1,136"\n'
+    '"2026/09/09 4:58:08 PM GMT+1","Sample Ceramic Mug","https://drive.google.com/u/0/open?usp=forms_web&id=1QwErTyUiOpAsDfGhJk","52","Bottle & Mugs","24-11"\n'
+    '"2026/09/09 5:04:53 PM GMT+1","Sample Lunch Box","https://drive.google.com/u/0/open?usp=forms_web&id=1LkJhGfDsAqWeRtYuIo","91-34","LunchBox","120"\n'
+)
+
+
+@mock.patch("core.applications.products.import_images.download", return_value=png_bytes())
+class GoogleFormExportTests(ImportJobBase):
+    def setUp(self):
+        super().setUp()
+        self.branch = StockLocationFactory(warehouse__organization=self.org).warehouse
+
+    def _send(self, **options):
+        data = {"file": sheet(FORM_EXPORT), "location": str(self.branch.pk), **options}
+        return self.client.post(self.base + "import/", data, format="multipart")
+
+    def test_form_headings_and_drive_links_are_understood(self, _download):
+        body = self._send(default_price="1").json()
+        self.assertEqual(
+            set(body["columns"]["matched"].values()), {"name", "image", "sku", "category", "quantity"}
+        )
+        self.assertEqual(body["columns"]["ignored"], ["Timestamp"])
+        self.assertEqual(body["summary"]["images"], 2)  # the 2 rows that will import
+        self.assertEqual(
+            import_images.normalise_link("https://drive.google.com/u/0/open?usp=forms_web&id=1AbCdEfGhIjKlMnOpQr"),
+            "https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMnOpQr",
+        )
+
+    def test_without_a_price_column_a_default_price_is_needed(self, _download):
+        body = self._send().json()
+        self.assertEqual(body["problems"][0]["code"], "IMPORT_MISSING_COLUMNS")
+
+    def test_default_price_with_skip_invalid_imports_the_good_rows(self, _download):
+        response = self._send(default_price="1", dry_run="false", skip_invalid="true")
+        self.assertEqual(response.status_code, 201, response.content)
+        rows = {r["row"]: r for r in response.json()["rows"]}
+        self.assertEqual(rows[2]["status"], "created")
+        self.assertIn("default", rows[2]["warnings"][0])  # flagged for a later price fix
+        self.assertEqual(rows[3]["status"], "created")  # "1,136" read as 1136
+        self.assertIn("whole number", rows[4]["errors"]["quantity"])  # "24-11" left out
+        self.assertIn("Same name as row 2", rows[5]["errors"]["name"])  # repeat left out
+
+        tote = Product.objects.get(organization=self.org, name="Sample Tote Bag")
+        self.assertEqual(str(tote.customer_sale_price), "1.00")
+        self.assertEqual(tote.category.name, "Bag")
+        self.assertEqual(tote.sku, "72-9/72-10")
+        from django.db.models import Sum
+
+        from core.applications.inventory.models import Inventory
+
+        self.assertEqual(Inventory.objects.filter(product=tote).aggregate(t=Sum("quantity"))["t"], 1136)

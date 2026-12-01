@@ -660,6 +660,11 @@ class ProductImportSerializer(serializers.Serializer):
     location = serializers.UUIDField(
         required=False, allow_null=True, help_text="Branch for opening quantities. Needed if any row has one."
     )
+    default_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True,
+        help_text="Selling price for rows without one (or a file with no price column); each such row is "
+        "flagged with a warning so it can be corrected later.",
+    )
 
 
 class ProductImportJobSerializer(serializers.ModelSerializer):

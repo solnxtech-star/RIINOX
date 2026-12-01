@@ -355,6 +355,7 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
             dry_run=body.validated_data["dry_run"],
             create_missing=body.validated_data["create_missing"],
             skip_invalid=body.validated_data["skip_invalid"],
+            default_price=body.validated_data.get("default_price"),
         )
         location_id = body.validated_data.get("location")
         if location_id:

@@ -57,7 +57,9 @@ IMAGE_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
 FAILURES_SHOWN = 50
 
 _DRIVE_ID = re.compile(
-    r"^https://(?:drive|docs)\.google\.com/(?:open\?(?:.*&)?id=|file/d/|uc\?(?:.*&)?id=)([A-Za-z0-9_-]{10,})"
+    # Also the account-prefixed form Google Forms writes: drive.google.com/u/0/open?usp=forms_web&id=...
+    r"^https://(?:drive|docs)\.google\.com/(?:u/\d+/)?(?:open\?(?:.*&)?id=|file/d/|uc\?(?:.*&)?id=)"
+    r"([A-Za-z0-9_-]{10,})"
 )
 
 
