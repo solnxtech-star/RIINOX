@@ -5,6 +5,7 @@ import uuid
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Final
 
+from django.db import IntegrityError
 from django.db import transaction
 from django.utils import timezone
 
@@ -225,6 +226,29 @@ def _build_lines(
     return lines, totals, overrides
 
 
+SALE_ID_ATTEMPTS = 5
+
+
+def _new_sale_id() -> str:
+    return f"SALE-{uuid.uuid4().hex[:8].upper()}"
+
+
+def _create_sale_row(data: dict, totals: dict, *, generated_id: bool) -> Sale:
+    """
+    Insert the sale. Sale ids are unique across the platform and only 8 random characters, so at
+    scale two can clash: a generated id is then replaced and the insert retried (in a savepoint,
+    so the surrounding transaction survives). A caller-supplied id that clashes is a real error.
+    """
+    for attempt in range(SALE_ID_ATTEMPTS):
+        try:
+            with transaction.atomic():
+                return Sale.objects.create(**data, **totals)
+        except IntegrityError:
+            if not generated_id or attempt == SALE_ID_ATTEMPTS - 1:
+                raise
+            data["sale_id"] = _new_sale_id()
+    raise AssertionError("unreachable")
+
 @transaction.atomic
 def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
     """
@@ -331,8 +355,9 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
     # below), so a sale is fulfilled the moment it exists.
     data["fulfillment_status"] = SaleFulfillmentStatusChoices.FULFILLED
     data["currency"] = data.get("currency") or getattr(organization, "currency", None) or "NGN"
-    if not data.get("sale_id"):
-        data["sale_id"] = f"SALE-{uuid.uuid4().hex[:8].upper()}"
+    generated_id = not data.get("sale_id")
+    if generated_id:
+        data["sale_id"] = _new_sale_id()
 
     details = customer_snapshot(
         customer,
@@ -342,7 +367,7 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
     data["billing_address"] = details["billing_address"] or None
     data["shipping_address"] = details["shipping_address"] or None
 
-    sale = Sale.objects.create(**data, **totals)
+    sale = _create_sale_row(data, totals, generated_id=generated_id)
     sale.change_due = change_due
     SaleItem.objects.bulk_create([SaleItem(sale=sale, **line) for line in lines])
 
@@ -402,6 +427,10 @@ def cancel_sale(
     Reverses stock movements and records compensatory inventory ledger entries.
     Sets cancelled_at, cancelled_by, cancel_reason, and fulfillment_status = CANCELED.
     """
+    # Lock the sale first: two cancels at once (or a cancel racing a return) must not both pass
+    # the checks below and put the stock back twice.
+    list(Sale.objects.select_for_update().filter(pk=sale.pk).values_list("pk", flat=True))
+    sale.refresh_from_db()  # read after the lock: another cancel or return may have just finished
     ensure_subscription_active(sale.organization)
 
     if sale.cancelled_at is not None:

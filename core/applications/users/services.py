@@ -41,6 +41,8 @@ from core.applications.warehouse.services import create_default_location
 from core.helper.enums import PermissionCode
 from core.helper.utils import default_invite_expiry
 from core.helper.utils import send_invitation_email
+from core.helper.request_memo import clear as clear_request_memo
+from core.helper.request_memo import memoised
 
 
 class OrganizationServiceError(Exception):
@@ -149,18 +151,26 @@ def _validate_profile(profile: OrganizationProfile) -> None:
 # ---------------------------------------------------------------------------
 # Permission checks
 # ---------------------------------------------------------------------------
+def _org_key(organization) -> str:
+    return str(getattr(organization, "pk", organization)).replace("-", "").lower()
+
+
 def has_org_permission(user, organization: Organization, permission_code: str) -> bool:
-    """True if the user's effective membership in `organization` grants `permission_code`."""
+    """
+    True if the user's effective membership in `organization` grants `permission_code`.
+    Memoised per request (a list page asks once, not once per row); see core/helper/request_memo.
+    """
     if not getattr(user, "is_authenticated", False):
         return False
     if getattr(user, "is_superuser", False):
         return True
-    return (
-        Membership.objects.effective()
+    return memoised(
+        ("org_perm", user.pk, _org_key(organization), str(permission_code)),
+        lambda: Membership.objects.effective()
         .for_user(user)
         .for_organization(organization)
         .granting(permission_code)
-        .exists()
+        .exists(),
     )
 
 
@@ -170,12 +180,13 @@ def has_org_role(user, organization: Organization, *role_slugs: str) -> bool:
         return False
     if getattr(user, "is_superuser", False):
         return True
-    return (
-        Membership.objects.effective()
+    return memoised(
+        ("org_role", user.pk, _org_key(organization), tuple(sorted(str(s) for s in role_slugs))),
+        lambda: Membership.objects.effective()
         .for_user(user)
         .for_organization(organization)
         .with_system_role(*role_slugs)
-        .exists()
+        .exists(),
     )
 
 
@@ -282,6 +293,7 @@ def seed_default_roles(organization: Organization) -> dict[str, Role]:
             for code in sorted(_default_role_codes(role.slug, permission_ids))
         ]
     )
+    clear_request_memo()  # bulk_create sends no signals
     return {role.slug: role for role in roles}
 
 

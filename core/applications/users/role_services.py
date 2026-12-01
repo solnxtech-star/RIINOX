@@ -159,6 +159,10 @@ def _set_permissions(role: Role, wanted: dict[str, Permission]) -> tuple[list[st
         RolePermission.objects.bulk_create(
             [RolePermission(role=role, permission=wanted[code]) for code in added], ignore_conflicts=True
         )
+    if added or removed:
+        from core.helper.request_memo import clear
+
+        clear()  # bulk_create sends no signals; later checks in this request must see the change
     return added, removed
 
 

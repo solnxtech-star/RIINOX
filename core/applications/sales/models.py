@@ -90,6 +90,8 @@ class Sale(TimeBasedModel):
         ordering = ["-created_at"]
         indexes = [
             models.Index(fields=["organization", "-created_at"], name="sale_org_created_idx"),
+            # Sales figures subtract sales cancelled in a period: a tiny index of only cancelled sales.
+            models.Index(fields=["cancelled_at"], name="sale_cancelled_idx", condition=models.Q(cancelled_at__isnull=False)),
         ]
         constraints = [
         models.CheckConstraint(
@@ -191,7 +193,11 @@ class SaleReturn(TimeBasedModel):
     class Meta(auto_prefetch.Model.Meta):
         verbose_name = _("Sale Return")
         verbose_name_plural = _("Sale Returns")
-        indexes = [models.Index(fields=["organization", "status"], name="salereturn_org_status_idx")]
+        indexes = [
+            models.Index(fields=["organization", "status"], name="salereturn_org_status_idx"),
+            # Refund totals and the refund report: completed returns in a date range.
+            models.Index(fields=["organization", "status", "completed_at"], name="salereturn_org_done_idx"),
+        ]
 
 
 class SaleReturnItem(TimeBasedModel):

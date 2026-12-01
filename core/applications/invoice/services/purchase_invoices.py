@@ -52,21 +52,12 @@ class PurchaseInvoiceInput:
 
 
 def _next_purchase_invoice_number(organization: Organization) -> str:
-    year = date.today().year
-    prefix = f"PINV-{year}-"
-    last = (
-        PurchaseInvoice.objects.select_for_update()
-        .filter(organization=organization, invoice_number__startswith=prefix)
-        .order_by("-invoice_number")
-        .first()
-    )
-    last_seq = 0
-    if last and last.invoice_number:
-        try:
-            last_seq = int(last.invoice_number.split("-")[-1])
-        except ValueError:
-            last_seq = 0
-    return f"{prefix}{str(last_seq + 1).zfill(4)}"
+    """Next PINV-YYYY-NNNN for the organization, by numeric value (text order broke after 9999)."""
+    from core.helper.numbering import next_in_series
+
+    prefix = f"PINV-{date.today().year}-"
+    number = next_in_series(PurchaseInvoice.objects.filter(organization=organization), "invoice_number", prefix)
+    return f"{prefix}{str(number).zfill(4)}"
 
 
 def _resolve_status_for_paid(total: Decimal, amount_paid: Decimal) -> str:

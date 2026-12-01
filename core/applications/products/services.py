@@ -645,7 +645,7 @@ MAX_IMAGES_PER_PRODUCT = 10
 
 def _lock_product(product: Product) -> None:
     """Serialize image changes on one product (primary flag, count limit, ordering)."""
-    Product.objects.select_for_update().filter(pk=product.pk).first()
+    Product.objects.select_for_update(no_key=True).filter(pk=product.pk).first()  # no_key: sales of it are not blocked
 
 
 def _delete_file_after_commit(field_file) -> None:

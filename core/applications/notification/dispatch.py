@@ -97,12 +97,20 @@ def recipients_for(setting, organization, **kwargs):
     return [m.user for m in recipient_memberships(setting, organization, **kwargs)]
 
 
+def _dedupe_key(organization, event: str, key: str) -> str:
+    return f"notif:dedupe:{organization.pk}:{event}:{key}"
+
+
+def already_sent(organization, event: str, key: str) -> bool:
+    """Cheap pre-check (one Redis GET, claims nothing): was this key already sent in its window?"""
+    return bool(key) and cache.get(_dedupe_key(organization, event, key)) is not None
+
+
 def _claim_dedupe(organization, event: str, key: str, hours: int) -> bool:
     """True the first time a key is seen in the window; False for repeats."""
     if not key:
         return True
-    cache_key = f"notif:dedupe:{organization.pk}:{event}:{key}"
-    return cache.add(cache_key, "1", timeout=hours * 3600)
+    return cache.add(_dedupe_key(organization, event, key), "1", timeout=hours * 3600)
 
 
 def frontend_url(link: dict | None) -> str:
@@ -169,6 +177,10 @@ def _upsert_group(spec, user, fields: dict, group_item: str):
 def deliver(*, event, organization, title, message, location, reference, link, data,
             extra_users, exclude_user, dedupe_key, dedupe_hours, group_item: str = "") -> int:
     """Synchronous delivery (used by notify() after commit, and by scheduled jobs). Returns recipients."""
+    # A repeat (e.g. a product that stays low on every sale) is dropped before the settings and
+    # recipient queries below. The real claim is still _claim_dedupe, so behaviour is unchanged.
+    if already_sent(organization, event, dedupe_key):
+        return 0
     setting = setting_for(organization, event)
     if not setting.enabled or not (setting.in_app or setting.email):
         return 0

@@ -22,12 +22,13 @@ class Transaction(TimeBasedModel):
     It acts as the parent object for both Financial and Inventory effects.
     """
     objects = TransactionQuerySet.as_manager()
+    # Unique within the organization (constraint below). It used to be unique across ALL
+    # organizations, but some ids come from per-organization numbers (INV-000001), so the second
+    # organization to confirm its invoice INV-000001 hit a database error.
     transaction_id = models.CharField(
         _("Transaction ID"),
         max_length=50,
-        unique=True,
-        db_index=True,
-        help_text=_("Unique human-readable identifier (e.g., TRX-2026-0001)."),
+        help_text=_("Human-readable identifier, unique within the organization (e.g., SALE-7K2Q9M3A)."),
     )
     organization = auto_prefetch.ForeignKey(
         "users.Organization",
@@ -77,6 +78,12 @@ class Transaction(TimeBasedModel):
         indexes = [
             # The transaction list: one organization, newest first.
             models.Index(fields=["organization", "-created_at"], name="trx_org_created_idx"),
+            # "Which transaction did this invoice / purchase / adjustment create?" (voids, the
+            # purchase stock-activity tab): without it, each lookup scans the organization's history.
+            models.Index(fields=["content_type", "object_id"], name="trx_ref_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "transaction_id"], name="trx_org_txid_uniq"),
         ]
 
     def __str__(self):

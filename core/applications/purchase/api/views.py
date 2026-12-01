@@ -187,7 +187,8 @@ class PurchaseViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
                 "Created At",
             ]
         )
-        for po in queryset:
+        # Chunks of 500 (prefetches run per chunk): memory stays flat however many orders there are.
+        for po in queryset.iterator(chunk_size=500):
             writer.writerow(
                 [
                     po.purchase_number,

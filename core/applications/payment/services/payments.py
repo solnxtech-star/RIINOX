@@ -288,17 +288,11 @@ def record_invoice_payment(
     )
     invoice.save(update_fields=["amount_paid", "status", "updated_at"])
 
-    receipt = InvoicePayment.objects.create(
-        invoice=invoice,
-        payment=payment,
-        sales_rep=actor,
-        amount=paid_amount,
-        balance_after=invoice.total - new_paid,
-    )
-    recalculate_customer_balance(customer)
+    # Usage counter (inside create_transaction) BEFORE the receipt-number row: the same lock order
+    # as a sale, so a sale and a debt payment in one organization can't deadlock.
     trx = create_transaction(
         TransactionData(
-            transaction_id=f"PAY-{str(payment.id)[:8]}-{uuid.uuid4().hex[:6]}".upper(),
+            transaction_id=f"PAY-{str(payment.id)[:8]}-{uuid.uuid4().hex[:12]}".upper(),
             location=invoice.warehouse_id,
             organization=invoice.organization,
             transaction_type=TransactionTypeChoices.PAYMENT_RECEIVED,
@@ -310,6 +304,14 @@ def record_invoice_payment(
         )
     )
     record_payment_financial_entries(payment, trx)
+    receipt = InvoicePayment.objects.create(
+        invoice=invoice,
+        payment=payment,
+        sales_rep=actor,
+        amount=paid_amount,
+        balance_after=invoice.total - new_paid,
+    )
+    recalculate_customer_balance(customer)
 
     return RecordPaymentResult(
         payment=payment,
@@ -484,7 +486,7 @@ def record_purchase_payment(
 
     transaction_record = create_transaction(
         TransactionData(
-            transaction_id=f"PPAY-{str(payment.id)[:8]}-{uuid.uuid4().hex[:6]}".upper(),
+            transaction_id=f"PPAY-{str(payment.id)[:8]}-{uuid.uuid4().hex[:12]}".upper(),
             location=purchase.warehouse_id,
             organization=purchase.organization,
             transaction_type=TransactionTypeChoices.PAYMENT_SENT,

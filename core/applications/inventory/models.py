@@ -146,6 +146,11 @@ class InventoryLedgerEntry(TimeBasedModel):
     class Meta(auto_prefetch.Model.Meta):
         verbose_name = _("Inventory Ledger Entry")
         verbose_name_plural = _("Inventory Ledger Entries")
+        indexes = [
+            # Stock history per branch and per product, newest first.
+            models.Index(fields=["warehouse", "-created_at"], name="ledger_wh_created_idx"),
+            models.Index(fields=["product", "-created_at"], name="ledger_product_created_idx"),
+        ]
 
     def __str__(self):
         sign = "+" if self.quantity_moved > 0 else ""

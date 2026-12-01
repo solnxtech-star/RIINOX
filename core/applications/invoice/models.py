@@ -176,7 +176,9 @@ class Invoice(TimeBasedModel):
                 fields=["organization", "status", "due_date"],
                 name="inv_org_status_due_idx",
             ),
-            models.Index(fields=["organization", "customer"], name="inv_org_customer_idx"),
+            # (organization, customer, status): a customer's outstanding invoices (balance recompute,
+            # three times per sale for the walk-in customer). Its prefix still serves (organization, customer).
+            models.Index(fields=["organization", "customer", "status"], name="inv_org_cust_status_idx"),
             models.Index(fields=["organization", "issued_at"], name="inv_org_issued_idx"),
         ]
         constraints: ClassVar = [
@@ -379,6 +381,9 @@ class DocumentTemplate(TimeBasedModel):
         max_length=255,
         help_text=_("The actual template file (e.g. HTML, DOCX)."),
     )
+    # Size in bytes, recorded at upload (storage accounting reads this instead of asking the
+    # file storage over the network). NULL for files uploaded before it existed.
+    file_size = models.BigIntegerField(null=True, blank=True, editable=False)
     organization = auto_prefetch.ForeignKey(
         "users.Organization",
         on_delete=models.CASCADE,
@@ -562,6 +567,9 @@ class PurchaseInvoice(TimeBasedModel):
         null=True,
         help_text=_("Scanned supplier invoice or waybill attachment."),
     )
+    # Size in bytes, recorded at upload (storage accounting reads this instead of asking the
+    # file storage over the network). NULL for files uploaded before it existed.
+    supporting_document_size = models.BigIntegerField(null=True, blank=True, editable=False)
     notes = models.TextField(blank=True, null=True)
     voided_by = auto_prefetch.ForeignKey(
         settings.AUTH_USER_MODEL,

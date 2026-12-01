@@ -42,6 +42,11 @@ def _returnable_amount(item: SaleItem, quantity: int) -> Decimal:
     return (item.total * quantity / item.quantity).quantize(CENT)
 
 
+def _same_id(a: Any, b: Any) -> bool:
+    """UUIDs compare equal whatever their text form (with or without dashes)."""
+    return str(a).replace("-", "").lower() == str(b).replace("-", "").lower()
+
+
 def can_approve_returns(user: Any, organization: Any) -> bool:
     """Members holding APPROVE_REQUESTS (managers, owners, admins) approve returns, and theirs apply at once."""
     if user is None or organization is None:
@@ -81,8 +86,11 @@ def create_sale_return(data: dict[str, Any], *, actor: Any = None) -> SaleReturn
     if organization is not None:
         ensure_subscription_active(organization)
 
+    # Lock the sale: a return racing a cancellation must see the cancellation (and vice versa).
     original_sale: Sale = data["original_sale"]
-    if organization is not None and original_sale.organization_id != organization.pk:
+    list(Sale.objects.select_for_update().filter(pk=original_sale.pk).values_list("pk", flat=True))
+    original_sale.refresh_from_db()
+    if organization is not None and not _same_id(original_sale.organization_id, organization.pk):
         msg = "The sale belongs to another organization."
         raise SaleValidationError(msg, detail={"sale_id": str(original_sale.pk)})
 
@@ -243,6 +251,8 @@ def approve_sale_return(return_id: Any, *, actor: Any, organization: Any = None)
     ensure_subscription_active(sale_return.organization)
 
     original_sale = sale_return.original_sale
+    list(Sale.objects.select_for_update().filter(pk=original_sale.pk).values_list("pk", flat=True))
+    original_sale.refresh_from_db()
     if original_sale.cancelled_at is not None:
         raise SaleValidationError(
             "The sale was cancelled after this return was requested. Reject the return instead.",

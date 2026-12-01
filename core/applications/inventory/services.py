@@ -103,6 +103,12 @@ def _apply_stock_delta(*, product, variant, batch, warehouse, delta):
     return inventory
 
 
+def _line_lock_order(item):
+    """Lock stock rows in one fixed order (product, variant) on every path, so two baskets that
+    share products can never wait on each other in opposite order (a deadlock)."""
+    return (str(item.product_id), str(item.variant_id or ""))
+
+
 def _sale_location_id(sale):
     """The location a sale happened at: its warehouse, else its storage area's warehouse."""
     if sale.warehouse_id:
@@ -137,11 +143,12 @@ def process_sale_inventory_and_ledger(sale):
 
     ledger_entries = []
 
-    for item in sale.items.all():
+    for item in sorted(sale.items.all(), key=_line_lock_order):
         remaining_qty = item.quantity * item.unit_multiplier
 
-        # Order by expiry date (FIFO) to handle multiple batches safely
-        inventory_records = Inventory.objects.select_for_update(of=('self',)).filter(
+        # Order by expiry date (FIFO) to handle multiple batches safely. select_related("batch"):
+        # the loop reads each row's batch, which otherwise costs one more query per row.
+        inventory_records = Inventory.objects.select_for_update(of=('self',)).select_related("batch").filter(
             product=item.product,
             variant=item.variant,
             warehouse=warehouse,
@@ -234,8 +241,9 @@ def process_return_inventory_and_ledger(sale_return):
     ))
 
     entries = []
-    for item in sale_return.items.all():
-        if item.restock_action == RestockActionChoices.RETURN_TO_STOCK:
+    warehouse_id = _sale_location_id(sale_return.original_sale)
+    for item in sorted(sale_return.items.all(), key=lambda i: _line_lock_order(i.sale_item)):
+        if item.restock_action == RestockActionChoices.RETURN_TO_STOCK and warehouse_id:
             return_qty_in_base_units = item.quantity * item.sale_item.unit_multiplier
 
             # Without a specific batch_id on SaleReturnItem, we restock to the generic pool
@@ -243,7 +251,7 @@ def process_return_inventory_and_ledger(sale_return):
                 product=item.sale_item.product,
                 variant=item.sale_item.variant,
                 batch=None,
-                warehouse=sale_return.original_sale.location.warehouse
+                warehouse_id=warehouse_id,
             )
             inventory.quantity += return_qty_in_base_units
             inventory.save(update_fields=['quantity'])
@@ -253,7 +261,7 @@ def process_return_inventory_and_ledger(sale_return):
                 product=item.sale_item.product,
                 variant=item.sale_item.variant,
                 batch=None,
-                warehouse=sale_return.original_sale.location.warehouse,
+                warehouse_id=warehouse_id,
                 quantity_moved=return_qty_in_base_units,
                 unit_cost=item.sale_item.product.purchase_cost
             ))
@@ -288,7 +296,7 @@ def reverse_sale_inventory_and_ledger(sale, *, actor=None, reason: str = ""):
         return transaction_record
 
     entries = []
-    for item in sale.items.all():
+    for item in sorted(sale.items.all(), key=_line_lock_order):
         qty_to_restore = item.quantity * item.unit_multiplier
         inventory, _ = Inventory.objects.select_for_update().get_or_create(
             product=item.product,
@@ -351,7 +359,7 @@ def create_opening_stock(
         user = legacy_kwargs.get("user", user)
 
     transaction_record = create_transaction(TransactionData(
-        transaction_id=f"OPEN-{uuid.uuid4().hex[:8].upper()}",
+        transaction_id=f"OPEN-{uuid.uuid4().hex[:12].upper()}",
         location=warehouse,
         organization=product.organization,
         transaction_type=TransactionTypeChoices.OPENING_STOCK,
@@ -597,19 +605,17 @@ def single_transfer_stock(
     if source_warehouse.pk == destination_warehouse.pk:
         raise ValueError("Source and destination must be different locations.")
 
-    # Lock the source row and check stock before anything is written: a transfer may
-    # never drive a location negative (PRD §15), and a missing row means 0 on hand.
-    source_inventory = (
-        Inventory.objects.select_for_update()
-        .filter(product=product, variant=variant, batch=batch, warehouse=source_warehouse)
-        .first()
-    )
-    available = source_inventory.quantity if source_inventory else 0
+    # A transfer may never drive a location negative (PRD §15); a missing row means 0 on hand.
+    # Checked first without a lock, so "not enough stock" is still the error a short transfer gets.
+    source_rows = Inventory.objects.filter(product=product, variant=variant, batch=batch, warehouse=source_warehouse)
+    available = source_rows.values_list("quantity", flat=True).first() or 0
     if available < quantity:
         raise InsufficientStock(product, quantity, available)
 
+    # Lock order: the organization's usage counter (create_transaction) BEFORE stock rows, as a
+    # sale does. The old order (stock first) could deadlock against a sale of the same product.
     transaction_record = create_transaction(TransactionData(
-        transaction_id=f"TRF-{uuid.uuid4().hex[:8].upper()}",
+        transaction_id=f"TRF-{uuid.uuid4().hex[:12].upper()}",
         location=source_warehouse,
         organization=product.organization,
         transaction_type=TransactionTypeChoices.TRANSFER if hasattr(TransactionTypeChoices, 'TRANSFER') else 'TRANSFER',
@@ -619,6 +625,10 @@ def single_transfer_stock(
         created_by=user,
         notes=resolved.note
     ))
+    source_inventory = source_rows.select_for_update().first()
+    available = source_inventory.quantity if source_inventory else 0
+    if available < quantity:  # changed between the check and the lock
+        raise InsufficientStock(product, quantity, available)
 
     # Source Decrease
     InventoryLedgerEntry.objects.create(
@@ -658,7 +668,7 @@ def bulk_transfer_stock(source_warehouse, destination_warehouse, items, user, no
     resolved_organization = getattr(source_warehouse, "organization", None) or items[0]['product'].organization
 
     transaction_record = create_transaction(TransactionData(
-        transaction_id=f"TRF-BLK-{uuid.uuid4().hex[:8].upper()}",
+        transaction_id=f"TRF-BLK-{uuid.uuid4().hex[:12].upper()}",
         location=source_warehouse,
         organization=resolved_organization,
         transaction_type=TransactionTypeChoices.TRANSFER if hasattr(TransactionTypeChoices, 'TRANSFER') else 'TRANSFER',
@@ -930,7 +940,7 @@ def record_purchase_receipt_inventory_and_ledger(
 
     transaction_record = create_transaction(
         TransactionData(
-            transaction_id=f"RECV-{str(purchase.id)[:8]}-{uuid.uuid4().hex[:8].upper()}",
+            transaction_id=f"RECV-{str(purchase.id)[:8]}-{uuid.uuid4().hex[:12].upper()}",
             location=purchase.warehouse_id,
             organization=purchase.organization,
             transaction_type=TransactionTypeChoices.PURCHASE,
@@ -1007,7 +1017,7 @@ def process_purchase_return_inventory_and_ledger(
 
     transaction_record = create_transaction(
         TransactionData(
-            transaction_id=f"PRET-{str(purchase_return.id)[:8]}-{uuid.uuid4().hex[:6].upper()}",
+            transaction_id=f"PRET-{str(purchase_return.id)[:8]}-{uuid.uuid4().hex[:12].upper()}",
             location=purchase.warehouse_id,
             organization=purchase.organization,
             transaction_type=TransactionTypeChoices.RETURN,
@@ -1153,44 +1163,40 @@ def get_inventory_summary(
                 {"warehouse": "Warehouse does not exist or does not belong to this organization."}
             )
 
-    inventory_queryset = Inventory.objects.filter(
-        product__organization=organization,
-    ).select_related("product", "variant", "batch", "warehouse")
+    # Everything below is computed by the database (the same figures as the old Python loops,
+    # which loaded every stock row and every product: hundreds of MB for a 100k-product shop).
+    from django.db.models import Case
+    from django.db.models import Count
+    from django.db.models import DecimalField
+    from django.db.models import Exists
+    from django.db.models import IntegerField
+    from django.db.models import OuterRef
+    from django.db.models import Q
+    from django.db.models import Subquery
+    from django.db.models import Sum
+    from django.db.models import Value
+    from django.db.models import When
+    from django.db.models.functions import Coalesce
 
+    money = DecimalField(max_digits=20, decimal_places=2)
+    zero_money = Value(Decimal("0.00"), output_field=money)
+    inventory_queryset = Inventory.objects.filter(product__organization=organization)
     if warehouse:
         inventory_queryset = inventory_queryset.filter(warehouse=warehouse)
 
-    stock_value = Decimal("0.00")
-    potential_sales_value = Decimal("0.00")
-    total_inventory_items = 0
-    product_stock_map: dict[uuid.UUID, int] = {}
-
-    for inventory_record in inventory_queryset:
-        quantity = inventory_record.quantity
-        if quantity > 0:
-            total_inventory_items += quantity
-
-            unit_cost = Decimal("0.00")
-            if inventory_record.batch and inventory_record.batch.cost_price is not None:
-                unit_cost = Decimal(str(inventory_record.batch.cost_price))
-            elif inventory_record.variant and inventory_record.variant.purchase_cost is not None:
-                unit_cost = Decimal(str(inventory_record.variant.purchase_cost))
-            elif inventory_record.product and inventory_record.product.purchase_cost is not None:
-                unit_cost = Decimal(str(inventory_record.product.purchase_cost))
-
-            selling_price = Decimal("0.00")
-            if inventory_record.batch and inventory_record.batch.selling_price is not None:
-                selling_price = Decimal(str(inventory_record.batch.selling_price))
-            elif inventory_record.variant and inventory_record.variant.customer_sale_price is not None:
-                selling_price = Decimal(str(inventory_record.variant.customer_sale_price))
-            elif inventory_record.product and inventory_record.product.customer_sale_price is not None:
-                selling_price = Decimal(str(inventory_record.product.customer_sale_price))
-
-            stock_value += Decimal(quantity) * unit_cost
-            potential_sales_value += Decimal(quantity) * selling_price
-
-        product_id = inventory_record.product_id
-        product_stock_map[product_id] = product_stock_map.get(product_id, 0) + max(0, quantity)
+    # Unit cost / price: the batch's, else the variant's, else the product's (as before).
+    unit_cost = Coalesce("batch__cost_price", "variant__purchase_cost", "product__purchase_cost", zero_money,
+                         output_field=money)
+    unit_price = Coalesce("batch__selling_price", "variant__customer_sale_price", "product__customer_sale_price",
+                          zero_money, output_field=money)
+    totals = inventory_queryset.filter(quantity__gt=0).aggregate(
+        stock_value=Coalesce(Sum(F("quantity") * unit_cost, output_field=money), zero_money),
+        potential_sales_value=Coalesce(Sum(F("quantity") * unit_price, output_field=money), zero_money),
+        total_inventory_items=Coalesce(Sum("quantity"), Value(0)),
+    )
+    stock_value = Decimal(totals["stock_value"]).quantize(Decimal("0.01"))
+    potential_sales_value = Decimal(totals["potential_sales_value"]).quantize(Decimal("0.01"))
+    total_inventory_items = int(totals["total_inventory_items"])
 
     profit_to_be_made = max(Decimal("0.00"), potential_sales_value - stock_value)
 
@@ -1200,25 +1206,26 @@ def get_inventory_summary(
     )
     total_products = active_products_queryset.count()
 
+    # Stock per product in scope (negative rows count as 0), then out-of-stock / low counts.
+    rows_in_scope = Inventory.objects.filter(product=OuterRef("pk"))
     if warehouse:
-        products_in_scope = active_products_queryset.filter(
-            inventory_records__warehouse=warehouse,
-        ).distinct()
-    else:
-        products_in_scope = active_products_queryset
-
-    out_of_stock_count = 0
-    low_stock_count = 0
-
-    for product in products_in_scope:
-        if not product.track_inventory:
-            continue
-        current_stock = product_stock_map.get(product.id, 0)
-        minimum_level = product.minimum_stock_level or 0
-        if current_stock <= 0:
-            out_of_stock_count += 1
-        elif current_stock <= minimum_level:
-            low_stock_count += 1
+        rows_in_scope = rows_in_scope.filter(warehouse=warehouse)
+    stock_per_product = (
+        rows_in_scope.values("product")
+        .annotate(stock=Sum(Case(When(quantity__gt=0, then=F("quantity")), default=Value(0))))
+        .values("stock")
+    )
+    tracked = active_products_queryset.filter(track_inventory=True)
+    if warehouse:
+        tracked = tracked.filter(Exists(Inventory.objects.filter(product=OuterRef("pk"), warehouse=warehouse)))
+    counts = tracked.annotate(
+        stock=Coalesce(Subquery(stock_per_product, output_field=IntegerField()), Value(0))
+    ).aggregate(
+        out=Count("pk", filter=Q(stock__lte=0)),
+        low=Count("pk", filter=Q(stock__gt=0, stock__lte=F("minimum_stock_level"))),
+    )
+    out_of_stock_count = counts["out"]
+    low_stock_count = counts["low"]
 
     stock_requiring_attention = out_of_stock_count + low_stock_count
     warehouses_count = Warehouse.objects.filter(organization=organization, is_active=True).count()

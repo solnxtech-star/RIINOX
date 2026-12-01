@@ -78,6 +78,7 @@ _ORDERING_EXPRESSIONS: Final = {
     "balance_due": ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY),
 }
 ORDERING_FIELDS: Final = frozenset(_ORDERING_EXPRESSIONS)
+_NULLABLE_ORDERING_FIELDS: Final = frozenset({"issued_at", "due_date"})
 DEFAULT_ORDERING: Final = "-created_at"
 
 
@@ -310,7 +311,14 @@ class InvoiceQuerySet(auto_prefetch.QuerySet):
         if expression is None:
             msg = f"Cannot order invoices by {field!r}. Allowed: {sorted(ORDERING_FIELDS)}."
             raise ValueError(msg)
-        primary = expression.desc(nulls_last=True) if descending else expression.asc(nulls_last=True)
+        # NULLS LAST only where a value can be missing: on a NOT NULL column it changes nothing in the
+        # result, but stops PostgreSQL from using the (organization, -created_at) index for the
+        # default list order, so every page sorted all the organization's invoices.
+        nullable = field in _NULLABLE_ORDERING_FIELDS
+        if descending:
+            primary = expression.desc(nulls_last=True) if nullable else expression.desc()
+        else:
+            primary = expression.asc(nulls_last=True) if nullable else expression.asc()
         return self.order_by(primary, "-pk")
 
     # Loading strategies (avoid N+1)

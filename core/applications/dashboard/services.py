@@ -239,6 +239,31 @@ def cost_of_goods_sold(ctx, start: date, end: date) -> Decimal:
     return -_sum(movements, _MOVED_COST)
 
 
+def cost_of_goods_sold_by_day(ctx, start: date, end: date) -> dict[date, Decimal]:
+    """cost_of_goods_sold for every local day in one grouped query (charts sum these per bucket)."""
+    lo, hi = day_range(start, end, ctx.tz)
+    movements = ctx.scoped(
+        InventoryLedgerEntry.objects.filter(
+            transaction__organization=ctx.organization,
+            transaction__created_at__gte=lo,
+            transaction__created_at__lt=hi,
+            transaction__transaction_type__in=(TransactionTypeChoices.SALE, TransactionTypeChoices.RETURN),
+            transaction__content_type_id__in=(_ct(ctx, Sale), _ct(ctx, SaleReturn), _ct(ctx, Invoice)),
+        ),
+        "warehouse",
+    )
+    rows = (
+        movements.annotate(slot=TruncDate("transaction__created_at", tzinfo=ctx.tz))
+        .values("slot")
+        .annotate(total=Coalesce(Sum(_MOVED_COST), Value(ZERO), output_field=MONEY))
+    )
+    by_day: dict[date, Decimal] = {}
+    for row in rows:
+        slot = row["slot"].date() if isinstance(row["slot"], datetime) else row["slot"]
+        by_day[slot] = by_day.get(slot, ZERO) - row["total"]
+    return by_day
+
+
 def _all_returns(ctx):
     """Every return the viewer may see, whatever its status (for the activity feed)."""
     return ctx.scoped(SaleReturn.objects.filter(organization=ctx.organization), "original_sale__warehouse")

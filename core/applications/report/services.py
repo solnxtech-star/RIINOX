@@ -46,6 +46,7 @@ from core.applications.dashboard.services import _sale_returns
 from core.applications.dashboard.services import _sales_by_slot
 from core.applications.dashboard.services import _units
 from core.applications.dashboard.services import cost_of_goods_sold
+from core.applications.dashboard.services import cost_of_goods_sold_by_day
 from core.applications.dashboard.services import sales_count
 from core.applications.dashboard.services import sales_total
 from core.applications.inventory.models import Inventory
@@ -209,11 +210,18 @@ def _gross_profit_over_time(ctx: ReportContext, granularity: str) -> dict[str, A
         chart_granularity = "day" if granularity == "daily" else "week"
         bucket_list = _buckets(period, chart_granularity, ctx.tz)
 
+    # Two grouped queries for the whole chart, summed per bucket below (the same local days as
+    # sales_total / cost_of_goods_sold per bucket). It used to be ~4 queries PER bucket: a
+    # 366-day daily chart cost ~1,470 queries.
     points = []
+    span_start = min((b[1] for b in bucket_list), default=period.start)
+    span_end = max((b[2] for b in bucket_list), default=period.end)
+    sales_by_day = _sales_by_slot(ctx, span_start, span_end, "day")
+    cogs_by_day = cost_of_goods_sold_by_day(ctx, span_start, span_end)
     for label, first_day, last_day in bucket_list:
-        bucket_profit = sales_total(ctx, first_day, last_day) - cost_of_goods_sold(
-            ctx, first_day, last_day
-        )
+        bucket_sales = sum((v for d, v in sales_by_day.items() if first_day <= d <= last_day), ZERO)
+        bucket_cogs = sum((v for d, v in cogs_by_day.items() if first_day <= d <= last_day), ZERO)
+        bucket_profit = bucket_sales - bucket_cogs
         is_partial = False
         if granularity == "monthly":
             month_last_day = date(
@@ -561,14 +569,18 @@ def customer_report(ctx: ReportContext) -> dict[str, Any]:
         ).filter(total__gt=F("amount_paid")),
         "warehouse",
     )
+    # Only the top 5 debtors are loaded; the total is one SQL sum (the per-customer sums add up to
+    # exactly the same figure). It used to load every indebted customer into Python.
     balance_rows = list(
         outstanding_invoices.values("customer_id", "customer__name")
         .annotate(
             outstanding=Coalesce(Sum(F("total") - F("amount_paid")), Value(ZERO), output_field=MONEY)
         )
-        .order_by("-outstanding", "customer__name")
+        .order_by("-outstanding", "customer__name")[:5]
     )
-    total_outstanding = sum((row["outstanding"] for row in balance_rows), ZERO)
+    total_outstanding = outstanding_invoices.aggregate(
+        total=Coalesce(Sum(F("total") - F("amount_paid")), Value(ZERO), output_field=MONEY)
+    )["total"]
     customer_ids = [row["customer_id"] for row in balance_rows[:5]]
     lifetime_sales_map = {
         row["customer_id"]: row["total_sales"]
@@ -837,34 +849,38 @@ def refund_report(
             f"at {_money_text(Decimal(peak_point['value']), ctx.currency)}."
         )
 
-    rows = []
-    for sale_return in returns_qs:
+    def as_row(sale_return) -> dict[str, Any]:
         first_invoice = next(iter(sale_return.original_sale.invoices.all()), None)
-        reference = f"RET-{str(sale_return.pk).replace('-', '')[:8].upper()}"
-        rows.append(
-            {
-                "id": str(sale_return.pk),
-                "ref": reference,
-                "invoice_number": first_invoice.invoice_number if first_invoice else sale_return.original_sale.sale_id,
-                "reason": sale_return.return_reason,
-                "amount": _money(sale_return.refund_amount),
-                "date": sale_return.completed_at.astimezone(ctx.tz).date().isoformat(),
-            }
-        )
+        return {
+            "id": str(sale_return.pk),
+            "ref": f"RET-{str(sale_return.pk).replace('-', '')[:8].upper()}",
+            "invoice_number": first_invoice.invoice_number if first_invoice else sale_return.original_sale.sale_id,
+            "reason": sale_return.return_reason,
+            "amount": _money(sale_return.refund_amount),
+            "date": sale_return.completed_at.astimezone(ctx.tz).date().isoformat(),
+        }
 
+    # Only the requested page is loaded (it used to load every refund in the period); the
+    # insight uses the overall largest, as before (the queryset is ordered largest first).
+    largest_row = next((as_row(r) for r in returns_qs[:1]), None)
     largest_insight = None
-    if rows:
-        largest = rows[0]
+    if largest_row:
         largest_insight = (
-            f"{largest['ref']} was the largest refund, "
-            f"at {_money_text(Decimal(largest['amount']), ctx.currency)}."
+            f"{largest_row['ref']} was the largest refund, "
+            f"at {_money_text(Decimal(largest_row['amount']), ctx.currency)}."
         )
 
-    table_data = (
-        {"total_count": len(rows), "page": 1, "page_size": len(rows), "items": rows}
-        if include_all_rows
-        else _paginate_list(rows, page, page_size)
-    )
+    if include_all_rows:
+        rows = [as_row(r) for r in returns_qs]
+        table_data = {"total_count": len(rows), "page": 1, "page_size": len(rows), "items": rows}
+    else:
+        offset = (page - 1) * page_size
+        table_data = {
+            "total_count": returns_qs.count(),
+            "page": page,
+            "page_size": page_size,
+            "items": [as_row(r) for r in returns_qs[offset : offset + page_size]],
+        }
     table_data["insight"] = largest_insight
 
     return {

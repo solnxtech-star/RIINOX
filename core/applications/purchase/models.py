@@ -36,11 +36,10 @@ class Purchase(TimeBasedModel):
         related_name="purchases",
         help_text=_("Organization this purchase order belongs to."),
     )
+    # Unique within the organization (constraint in Meta); each organization has its own series.
     purchase_number = models.CharField(
         max_length=30,
-        unique=True,
         editable=False,
-        db_index=True,
         help_text=_("Auto-generated sequential reference, e.g. 'PO-2026-0004'."),
     )
     vendor = auto_prefetch.ForeignKey(
@@ -84,6 +83,9 @@ class Purchase(TimeBasedModel):
         null=True,
         help_text=_("Vendor invoice, waybill, or delivery note supporting this purchase."),
     )
+    # Size in bytes, recorded at upload (storage accounting reads this instead of asking the
+    # file storage over the network). NULL for files uploaded before it existed.
+    supporting_document_size = models.BigIntegerField(null=True, blank=True, editable=False)
     delivery_date = models.DateField(
         blank=True,
         null=True,
@@ -159,6 +161,13 @@ class Purchase(TimeBasedModel):
         verbose_name = _("Purchase")
         verbose_name_plural = _("Purchases")
         ordering = ["-created_at"]
+        indexes = [
+            # Purchase lists, dashboards and reports: one organization, newest first.
+            models.Index(fields=["organization", "-created_at"], name="purchase_org_created_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["organization", "purchase_number"], name="purchase_org_number_uniq"),
+        ]
 
     def clean(self) -> None:
         super().clean()
@@ -210,17 +219,33 @@ class Purchase(TimeBasedModel):
         paid = Decimal(str(self.amount_paid or 0))
         return max(Decimal("0.00"), (payable - paid).quantize(Decimal("0.01")))
 
+    NUMBER_ATTEMPTS = 5
+
     def save(self, *args, **kwargs):
-        if not self.purchase_number:
-            year = date.today().year
-            last = (
-                Purchase.objects.filter(purchase_number__startswith=f"PO-{year}-")
-                .order_by("-purchase_number")
-                .first()
+        if self.purchase_number:
+            return super().save(*args, **kwargs)
+        # Next number in this organization's series. Two orders created at the same moment can
+        # pick the same number: the loser retries with the next one (in a savepoint, so the
+        # surrounding transaction survives).
+        from django.db import IntegrityError
+        from django.db import transaction
+
+        from core.helper.numbering import next_in_series
+
+        prefix = f"PO-{date.today().year}-"
+        for attempt in range(self.NUMBER_ATTEMPTS):
+            number = next_in_series(
+                Purchase.objects.filter(organization_id=self.organization_id), "purchase_number", prefix
             )
-            last_seq = int(last.purchase_number.split("-")[-1]) if last else 0
-            self.purchase_number = f"PO-{year}-{str(last_seq + 1).zfill(4)}"
-        super().save(*args, **kwargs)
+            self.purchase_number = f"{prefix}{str(number).zfill(4)}"
+            try:
+                with transaction.atomic():
+                    return super().save(*args, **kwargs)
+            except IntegrityError:
+                if attempt == self.NUMBER_ATTEMPTS - 1:
+                    raise
+                self.purchase_number = ""
+        return None
 
 
 class PurchaseItem(TimeBasedModel):
