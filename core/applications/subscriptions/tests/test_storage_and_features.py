@@ -190,3 +190,16 @@ class FeatureCatalogTests(TestCase):
             plan.max_products = (before or 0) + 500
             plan.save(update_fields=["max_products"])
         self.assertEqual(get_limit(org, UsageMetric.PRODUCTS), (before or 0) + 500)
+
+    def test_moving_an_organization_to_another_plan_applies_at_once(self):
+        from core.applications.subscriptions.models import Plan
+        from core.applications.subscriptions.services.entitlements import get_limit
+
+        org = OrganizationFactory()
+        get_limit(org, UsageMetric.PRODUCTS)  # the current plan's limits are now cached
+        bigger = Plan.objects.create(code="bigger-test", name="Bigger test plan", max_products=2000)
+        subscription = org.subscription
+        with self.captureOnCommitCallbacks(execute=True):
+            subscription.plan = bigger  # e.g. changed in the Django admin
+            subscription.save()
+        self.assertEqual(get_limit(org, UsageMetric.PRODUCTS), 2000)

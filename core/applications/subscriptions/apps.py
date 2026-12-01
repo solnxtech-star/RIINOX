@@ -30,6 +30,15 @@ class SubscriptionsConfig(AppConfig):
         def plan_feature_changed(sender, instance, **kwargs):
             invalidate_plan_on_commit(instance.plan_id)
 
+        # Saving a subscription (e.g. moving an organization to another plan in the admin) applies at
+        # once too; otherwise the cached limits stayed for up to BILLING_ENTITLEMENTS_TTL_SECONDS (5 min).
+        from core.applications.subscriptions.models import Subscription
+        from core.applications.subscriptions.services.entitlements import invalidate_on_commit
+
+        def subscription_changed(sender, instance, **kwargs):
+            invalidate_on_commit(instance.organization_id)
+
+        post_save.connect(subscription_changed, sender=Subscription, weak=False, dispatch_uid="entitlements:sub_saved")
         post_save.connect(plan_changed, sender=Plan, weak=False, dispatch_uid="entitlements:plan_saved")
         post_save.connect(plan_feature_changed, sender=PlanFeature, weak=False, dispatch_uid="entitlements:pf_saved")
         post_delete.connect(plan_feature_changed, sender=PlanFeature, weak=False, dispatch_uid="entitlements:pf_deleted")
