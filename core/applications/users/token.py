@@ -12,6 +12,12 @@ Each (user, purpose) has **at most one live code**:
   destroyed and a new one must be requested, so guessing has at most
   MAX_ATTEMPTS / 1,000,000 chance per email sent (plus the endpoint rate limits).
 
+A code is used up only once the request that used it has SUCCEEDED (`check_token(consume=False)`
+then `consume_on_commit`): the cache isn't rolled back with the database, so using it up
+immediately meant that a request failing later (an email provider hiccup) left the account
+unactivated with its correct code already gone. A just-used code is remembered for its
+lifetime, so a second tap on "Verify" can be told "already done" instead of "invalid code".
+
 The cache must be shared by every server process in production (it is Redis).
 Attempts live in the cache rather than the database on purpose: a wrong guess
 ends in an error response, which rolls back the request's database transaction
@@ -62,10 +68,11 @@ class TokenGenerator:
         cache.set(f"{key}:attempts", 0, self.EXPIRY_SECONDS)
         return code
 
-    def check_token(self, user: User, token: str, purpose: str = ACTIVATION) -> bool:
+    def check_token(self, user: User, token: str, purpose: str = ACTIVATION, *, consume: bool = True) -> bool:
         """
-        True once for the right, unexpired code; the code is then used up. A wrong
-        guess counts towards MAX_ATTEMPTS, after which the code is destroyed.
+        True for the right, unexpired code. With `consume` (default) it is used up at once;
+        with consume=False the caller uses it up once its request succeeds (consume_on_commit).
+        A wrong guess counts towards MAX_ATTEMPTS, after which the code is destroyed.
         """
         if not (user and token and getattr(user, "pk", None)):
             return False
@@ -87,11 +94,34 @@ class TokenGenerator:
             return False
 
         if hmac.compare_digest(record["hash"], self._hash(user, purpose, str(token).strip())):
-            cache.delete_many([key, attempts_key])
+            if consume:
+                self.consume(user, purpose, token)
+            else:
+                cache.set(attempts_key, 0, self.EXPIRY_SECONDS)  # the right code isn't a wrong guess
             return True
         if attempts >= self.MAX_ATTEMPTS:
             cache.delete_many([key, attempts_key])
         return False
+
+
+    def consume(self, user: User, purpose: str, token: str) -> None:
+        """Use the code up, and remember it was used (see was_just_used)."""
+        key = self._key(user, purpose)
+        cache.delete_many([key, f"{key}:attempts"])
+        cache.set(f"{key}:used", self._hash(user, purpose, str(token).strip()), self.EXPIRY_SECONDS)
+
+    def consume_on_commit(self, user: User, purpose: str, token: str) -> None:
+        """Use the code up only if the current request's transaction commits."""
+        from django.db import transaction
+
+        transaction.on_commit(lambda: self.consume(user, purpose, token))
+
+    def was_just_used(self, user: User, token: str, purpose: str = ACTIVATION) -> bool:
+        """True if this exact code was used successfully within its lifetime (a second tap)."""
+        if not (user and token and getattr(user, "pk", None)):
+            return False
+        used = cache.get(f"{self._key(user, purpose)}:used")
+        return bool(used) and hmac.compare_digest(used, self._hash(user, purpose, str(token).strip()))
 
 
 default_token_generator = TokenGenerator()

@@ -164,7 +164,11 @@ class EmailAndTokenSerializer(serializers.Serializer):
 
     default_error_messages = {
         "invalid_token": "The token may have expired or is invalid.",
+        "already_used": "This code was already used. Request a new one if you need to.",
     }
+
+    def already_used(self):
+        raise CustomError.BadRequest({"token": self.error_messages["already_used"]}, code="code_already_used")
 
     def validate(self, attrs):
         validated_data = super().validate(attrs)
@@ -181,13 +185,14 @@ class EmailAndTokenSerializer(serializers.Serializer):
                 code="invalid_token",
             ) from e
 
-        is_token_valid = default_token_generator.check_token(
-            self.user,
-            self.initial_data.get("token", ""),
-            self.code_purpose,
-        )
-        if is_token_valid:
+        token = self.initial_data.get("token", "")
+        # Checked without using it up: it is used up only if this request succeeds, so a failure
+        # later in the request (e.g. sending an email) doesn't burn the user's correct code.
+        if default_token_generator.check_token(self.user, token, self.code_purpose, consume=False):
+            default_token_generator.consume_on_commit(self.user, self.code_purpose, token)
             return validated_data
+        if default_token_generator.was_just_used(self.user, token, self.code_purpose):
+            self.already_used()
         key_error = "invalid_token"
         raise CustomError.BadRequest(
             {"token": self.error_messages[key_error]},
@@ -285,12 +290,9 @@ class UidAndTokenSerializer(serializers.Serializer):
                 code="invalid_uid",
             ) from e
 
-        is_token_valid = default_token_generator.check_token(
-            self.user,
-            self.initial_data.get("token", ""),
-            PASSWORD_RESET,
-        )
-        if is_token_valid:
+        token = self.initial_data.get("token", "")
+        if default_token_generator.check_token(self.user, token, PASSWORD_RESET, consume=False):
+            default_token_generator.consume_on_commit(self.user, PASSWORD_RESET, token)
             return validated_data
 
         raise CustomError.BadRequest(
@@ -307,7 +309,15 @@ class ActivationSerializer(EmailAndTokenSerializer):
 
     default_error_messages = {
         "stale_token": settings.CONSTANTS.messages.STALE_TOKEN_ERROR,
+        "already_activated": "This account is already activated. Please sign in.",
     }
+
+    def already_used(self):
+        # The right code, used a moment ago (e.g. "Verify" tapped twice): say so instead of
+        # "invalid code". Only someone holding the code gets this answer.
+        raise CustomError.BadRequest(
+            {"token": self.error_messages["already_activated"]}, code="already_activated"
+        )
 
     def validate(self, attrs):
         attrs = super().validate(attrs)

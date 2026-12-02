@@ -40,7 +40,9 @@ class CodeTests(UserEndpointTestBase):
         url = "/api/users/reset_password_confirm/"
         if old != latest:
             self.assertEqual(self.client.post(url, self._reset_body(old), format="json").status_code, 400)
-        self.assertEqual(self.client.post(url, self._reset_body(latest), format="json").status_code, 204)
+        # A code is used up when its request commits (so a failing request doesn't burn it).
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.client.post(url, self._reset_body(latest), format="json").status_code, 204)
         self.user.refresh_from_db()
         self.assertTrue(self.user.check_password(NEW_PASSWORD))
         # Used up.

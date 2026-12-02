@@ -1,4 +1,6 @@
 import logging
+
+from django.db import transaction
 from smtplib import SMTPRecipientsRefused
 
 from django.contrib.auth import logout
@@ -528,9 +530,19 @@ class UserViewSet(ModelViewSet):
         )
 
         if settings.SEND_CONFIRMATION_EMAIL:
+            # After the activation is saved, and never able to undo it: a failed "welcome" email
+            # used to roll the activation back (with the code already used up).
             context = {"user": user}
             to = [get_user_email(user)]
-            settings.EMAIL.confirmation(self.request, context).send(to)
+            request_for_email = self.request
+
+            def send_confirmation():
+                try:
+                    settings.EMAIL.confirmation(request_for_email, context).send(to)
+                except Exception:  # noqa: BLE001 - the account is active either way
+                    logger.exception("activation.confirmation_email_failed", extra={"user_id": user.pk})
+
+            transaction.on_commit(send_confirmation)
 
         data = build_auth_payload(user, request=request)
         return Response(data, status=status.HTTP_200_OK)
