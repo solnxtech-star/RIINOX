@@ -147,3 +147,68 @@ class ProductAdmin(ModelAdmin):
             "archived": "info",
         }
         return obj.status, colors.get(obj.status, "info")
+
+
+# ---------------------------------------------------------------------------
+# Product photos and imports (read-only: they are created by the app, not by hand)
+# ---------------------------------------------------------------------------
+from core.applications.products.models import ProductImport  # noqa: E402
+from core.applications.products.models import ProductImportImage  # noqa: E402
+
+
+class _ReadOnlyAdmin(ModelAdmin):
+    show_full_result_count = False  # no COUNT(*) over a big table on every page
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ProductImage)
+class ProductImageAdmin(_ReadOnlyAdmin):
+    list_display = ["id", "product", "organization", "is_primary", "image_size", "created_at"]
+    list_filter = ["is_primary", "created_at"]
+    search_fields = ["product__name", "product__sku", "product__organization__name"]
+    list_select_related = ["product__organization"]
+    ordering = ["-created_at"]
+
+    @display(description=_("Organization"))
+    def organization(self, obj):
+        return obj.product.organization
+
+    def has_delete_permission(self, request, obj=None):
+        return True  # removing a bad photo by hand is fine (storage is released)
+
+
+class ProductImportImageInline(admin.TabularInline):
+    model = ProductImportImage
+    fields = ["row", "product", "status", "attempts", "error", "url"]
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+    show_change_link = False
+    max_num = 0
+    ordering = ["status", "row"]
+
+
+@admin.register(ProductImport)
+class ProductImportAdmin(_ReadOnlyAdmin):
+    list_display = ["id", "organization", "file_name", "status", "background", "created_count",
+                    "skipped_count", "error_count", "created_by", "created_at", "images_finished_at"]
+    list_filter = ["status", "background", "created_at"]
+    search_fields = ["id", "file_name", "organization__name"]
+    list_select_related = ["organization", "created_by"]
+    ordering = ["-created_at"]
+    exclude = ["rows"]  # raw spreadsheet data: not useful here
+    inlines = [ProductImportImageInline]
+
+
+@admin.register(ProductImportImage)
+class ProductImportImageAdmin(_ReadOnlyAdmin):
+    list_display = ["row", "product", "status", "attempts", "error", "job", "updated_at"]
+    list_filter = ["status"]
+    search_fields = ["job__id", "product__name", "error"]
+    list_select_related = ["product", "job"]
+    ordering = ["job", "row", "position"]
