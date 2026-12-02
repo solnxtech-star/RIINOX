@@ -188,21 +188,61 @@ def _read_body(response, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-def check_image(data: bytes) -> str:
-    """The file extension for real image bytes, or ImageFetchError. Pillow also refuses decompression bombs."""
+# Formats every browser shows, stored as they are. MPO is what many phone cameras save: a normal
+# JPEG with an extra image appended (depth / portrait), which browsers read as the JPEG it starts with.
+_KEEP_AS_IS = {**IMAGE_FORMATS, "MPO": "jpg"}
+_JPEG_QUALITY = 88
+
+
+def _register_heif() -> None:
+    """iPhone photos (HEIC/HEIF), when pillow-heif is installed."""
+    try:
+        from pillow_heif import register_heif_opener
+    except ImportError:  # pragma: no cover - optional
+        return
+    register_heif_opener()
+
+
+def prepare_image(data: bytes) -> tuple[bytes, str]:
+    """
+    Accept any photo Pillow can read and return (bytes, extension) ready to store:
+    JPG / PNG / WEBP / GIF / MPO unchanged; anything else (HEIC from iPhones, BMP, TIFF, ...)
+    converted to JPEG, or PNG when it has transparency, so it shows in every browser.
+    Raises ImageFetchError for data that isn't an image (or is damaged). Pillow also refuses
+    decompression bombs.
+    """
     from PIL import Image
+    from PIL import ImageOps
     from PIL import UnidentifiedImageError
 
+    _register_heif()
     try:
         with Image.open(BytesIO(data)) as image:
-            image_format = image.format
+            image_format = image.format or ""
             image.verify()
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError) as exc:
         raise ImageFetchError("The link isn't a photo (or the file is damaged).") from exc
-    extension = IMAGE_FORMATS.get(image_format or "")
-    if not extension:
-        raise ImageFetchError(f"{image_format} photos aren't supported. Use JPG, PNG, WEBP or GIF.")
-    return extension
+
+    if image_format in _KEEP_AS_IS:
+        return data, _KEEP_AS_IS[image_format]
+
+    try:
+        with Image.open(BytesIO(data)) as image:  # verify() leaves the image unusable: open again
+            image = ImageOps.exif_transpose(image)  # phone photos store "rotate me" in EXIF
+            has_alpha = image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info)
+            out = BytesIO()
+            if has_alpha:
+                image.convert("RGBA").save(out, format="PNG", optimize=True)
+                return out.getvalue(), "png"
+            image.convert("RGB").save(out, format="JPEG", quality=_JPEG_QUALITY, optimize=True)
+            return out.getvalue(), "jpg"
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise ImageFetchError(f"The {image_format or 'photo'} file couldn't be converted.") from exc
+
+
+def check_image(data: bytes) -> str:
+    """The extension the photo will be stored with (see prepare_image), or ImageFetchError."""
+    return prepare_image(data)[1]
 
 
 # --------------------------------------------------------------------------- #
@@ -234,7 +274,7 @@ def _process_one(item: ProductImportImage) -> None:
 
     try:
         data = download(item.url)
-        extension = check_image(data)
+        data, extension = prepare_image(data)
         with transaction.atomic():
             product_image = add_product_image(
                 product=item.product,

@@ -410,3 +410,52 @@ class DuplicateRuleTests(ImportJobBase):
     def test_without_codes_names_are_still_checked(self):
         rows = self._preview("Name\nGarri\ngarri\n")
         self.assertEqual(rows[3]["errors"]["name"], "Same name as row 2.")
+
+
+class AnyPhotoFormatTests(TestCase):
+    """Phone photos in any format are accepted; formats browsers can't show are converted."""
+
+    def _make(self, fmt, mode="RGB", **save):
+        buffer = io.BytesIO()
+        Image.new(mode, (16, 12), (10, 120, 200) if mode == "RGB" else (10, 120, 200, 128)).save(
+            buffer, format=fmt, **save
+        )
+        return buffer.getvalue()
+
+    def _opens_as(self, data):
+        with Image.open(io.BytesIO(data)) as image:
+            return image.format
+
+    def test_web_formats_are_kept_as_they_are(self):
+        for fmt, ext in (("JPEG", "jpg"), ("PNG", "png"), ("WEBP", "webp"), ("GIF", "gif")):
+            data = self._make(fmt)
+            self.assertEqual(import_images.prepare_image(data), (data, ext), fmt)
+
+    def test_phone_camera_mpo_is_stored_as_the_jpeg_it_is(self):
+        frames = [Image.new("RGB", (16, 12), "red"), Image.new("RGB", (16, 12), "blue")]
+        buffer = io.BytesIO()
+        frames[0].save(buffer, format="MPO", save_all=True, append_images=frames[1:])
+        data, ext = import_images.prepare_image(buffer.getvalue())
+        self.assertEqual(ext, "jpg")
+        self.assertIn(self._opens_as(data), ("JPEG", "MPO"))
+
+    def test_iphone_heic_is_converted_to_jpeg(self):
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener()
+        data, ext = import_images.prepare_image(self._make("HEIF"))
+        self.assertEqual(ext, "jpg")
+        self.assertEqual(self._opens_as(data), "JPEG")
+
+    def test_other_formats_are_converted(self):
+        for fmt in ("BMP", "TIFF"):
+            data, ext = import_images.prepare_image(self._make(fmt))
+            self.assertEqual((ext, self._opens_as(data)), ("jpg", "JPEG"), fmt)
+
+    def test_transparency_is_kept_as_png(self):
+        data, ext = import_images.prepare_image(self._make("TIFF", mode="RGBA"))
+        self.assertEqual((ext, self._opens_as(data)), ("png", "PNG"))
+
+    def test_not_a_photo_is_still_refused(self):
+        with self.assertRaises(ImageFetchError):
+            import_images.prepare_image(b"<html>not a photo</html>")
