@@ -321,6 +321,7 @@ CELERY_TASK_ALWAYS_EAGER = env.bool("CELERY_TASK_ALWAYS_EAGER", default=not BACK
 CELERY_TASK_ROUTES = {
     "products.run_product_import": {"queue": "imports"},
     "products.process_import_images": {"queue": "imports"},
+    "products.resume_import_images": {"queue": "imports"},
 }
 # A failing job must never fail the user's request when it runs inline.
 CELERY_TASK_EAGER_PROPAGATES = False
@@ -662,6 +663,7 @@ CELERY_BEAT_SCHEDULE = {
     "retention-audit-logs": {"task": "notifications.purge_expired_audit_logs", "schedule": 24 * 60 * 60},
     # Search by photo: index any product photo whose upload job failed for good.
     "products-index-missing-images": {"task": "products.index_missing_images", "schedule": 60 * 60},
+    "products-resume-import-images": {"task": "products.resume_import_images", "schedule": 10 * 60},
 }
 
 # Point-of-sale carts: open carts idle this long are abandoned; abandoned carts are

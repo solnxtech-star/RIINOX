@@ -356,6 +356,29 @@ def retry_failed(job: ProductImport) -> int:
     return count
 
 
+def has_waiting(job: ProductImport) -> bool:
+    """Photos still to fetch (pending, or claimed by a run that may have died)."""
+    return ProductImportImage.objects.filter(job=job, status__in=(S.PENDING, S.PROCESSING)).exists()
+
+
+def stalled_jobs(*, idle_minutes: int = 10, limit: int = 50) -> list[str]:
+    """
+    Imports with photos still waiting but no photo progress for `idle_minutes`: their chain of
+    worker batches was cut (a deploy or restart killed the worker mid-run). Ids, oldest first.
+    """
+    from django.db.models import Max
+
+    cutoff = timezone.now() - timedelta(minutes=idle_minutes)
+    rows = (
+        ProductImportImage.objects.filter(status__in=(S.PENDING, S.PROCESSING))
+        .values("job_id")
+        .annotate(last=Max("updated_at"))
+        .filter(last__lt=cutoff)
+        .order_by("last")[:limit]
+    )
+    return [str(row["job_id"]) for row in rows]
+
+
 def progress(job: ProductImport) -> dict[str, Any]:
     counts = dict(
         ProductImportImage.objects.filter(job=job).values_list("status").annotate(n=Count("pk")).order_by()

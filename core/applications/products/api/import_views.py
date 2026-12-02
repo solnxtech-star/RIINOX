@@ -86,8 +86,9 @@ class ProductImportViewSet(OrganizationScopedMixin, mixins.ListModelMixin, mixin
         summary="Retry the photos that failed",
         description=(
             "Puts failed photos back in the queue, e.g. after the owner shared the Google Drive folder as "
-            "'Anyone with the link'. Without a worker, then call `process-images` again; with a worker they "
-            "are fetched in the background. Returns the photo progress. **Permission:** `CREATE_PRODUCT`."
+            "'Anyone with the link', and restarts photos still waiting. Without a worker, then call "
+            "`process-images` again; with a worker they are fetched in the background. Returns the photo "
+            "progress. **Permission:** `CREATE_PRODUCT`."
         ),
         request=None,
         responses={200: OpenApiTypes.OBJECT},
@@ -96,7 +97,10 @@ class ProductImportViewSet(OrganizationScopedMixin, mixins.ListModelMixin, mixin
     def retry_images(self, request, *args, **kwargs):
         job = self.get_object()
         requeued = import_images.retry_failed(job)
-        if requeued and worker_enabled():
+        # Also restarts photos that are still waiting (e.g. a restart cut the worker's run short),
+        # not only failed ones. A second run alongside a live one is harmless: each photo is
+        # claimed by exactly one run.
+        if worker_enabled() and import_images.has_waiting(job):
             from core.applications.products.tasks import process_import_images
 
             run_in_background(process_import_images, str(job.pk))

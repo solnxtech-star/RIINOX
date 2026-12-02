@@ -80,3 +80,21 @@ def process_import_images(job_id: str) -> int:
     elif result.retry_in is not None:
         process_import_images.apply_async((job_id,), countdown=result.retry_in)
     return result.processed
+
+
+
+@shared_task(name="products.resume_import_images")
+def resume_import_images() -> int:
+    """
+    Every 10 minutes (beat): restart the photo fetching of imports that stopped making progress
+    (a deploy or restart killed the worker mid-chain). Each photo is claimed by one run only, so
+    restarting a run that is in fact still alive does no harm.
+    """
+    from core.applications.products import import_images
+
+    job_ids = import_images.stalled_jobs()
+    for job_id in job_ids:
+        process_import_images.delay(job_id)
+    if job_ids:
+        logger.info("product_import.photos_resumed jobs=%s", len(job_ids))
+    return len(job_ids)
