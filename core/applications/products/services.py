@@ -18,6 +18,7 @@ from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.services import record as audit_record
 from core.applications.products.models import NO_STOCK_CODE_TYPES
 from core.applications.products.attributes import apply_options
+from core.applications.products.bulk_discounts import validate_rules as validate_bulk_rules
 from core.applications.products.units import validate_conversions
 from core.applications.products.models import Brand
 from core.applications.products.models import Category
@@ -269,6 +270,14 @@ def _sync_discounts_and_units(
     product: Product, relations: ProductRelationsInput, *, is_create: bool
 ) -> None:
     if relations.bulk_discounts is not None:
+        # A rule's unit must be one the product sells in, after this save's conversions.
+        if relations.unit_conversions is not None:
+            conversion_units = {c.get("unit_name") for c in relations.unit_conversions}
+        elif is_create:
+            conversion_units = set()
+        else:
+            conversion_units = set(product.unit_conversions.values_list("unit_name", flat=True))
+        validate_bulk_rules(product, list(relations.bulk_discounts), conversion_units)
         if not is_create:
             product.bulk_discounts.all().delete()
         for discount_data in relations.bulk_discounts:
@@ -572,6 +581,17 @@ def create_brand(*, organization: Organization, name: str) -> Brand:
     """
     ensure_subscription_active(organization)
     return Brand.objects.create(organization=organization, name=name)
+
+
+def unit_display_name(product: Any, unit_name: str | None) -> str:
+    """The business's own name for one of the product's extra units, or "" (show the standard label)."""
+    if not unit_name or unit_name == getattr(product, "unit_of_measurement", None):
+        return ""
+    if "unit_conversions" in getattr(product, "_prefetched_objects_cache", {}):
+        conversion = next((c for c in product.unit_conversions.all() if c.unit_name == unit_name), None)
+    else:
+        conversion = product.unit_conversions.filter(unit_name=unit_name).only("display_name").first()
+    return (conversion.display_name or "") if conversion is not None else ""
 
 
 def get_unit_multiplier(product: Any, unit_name: str) -> Decimal:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import Final
@@ -14,7 +15,6 @@ from core.applications.users.defaults import P
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import date
-    from decimal import Decimal
 
     from core.applications.customers.models import Customer
     from core.applications.invoice.models import Invoice
@@ -55,6 +55,7 @@ class UnitResolution:
     unit_name: str          # a UnitOfMeasureChoices value
     multiplier: Decimal     # base units in one of this unit
     unit_price: Decimal     # price per ONE of this unit
+    display_name: str = ""  # the product's own name for this unit ("" = standard label)
 
 @dataclass(frozen=True, slots=True)
 class StockLine:
@@ -78,6 +79,8 @@ class SaleLineSnapshot:
     discount: Decimal
     tax: Decimal
     tax_rate: Decimal
+    bulk_discount: Decimal = Decimal("0.00")  # the part of `discount` from bulk discount rules
+    unit_display_name: str = ""  # the product's own name for the unit at sale time
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +230,12 @@ class InvoicePorts(Protocol):
         multiplier and price. Raise InvoiceValidationError if the product has
         no such unit. `base_price` is the variant's or product's price per
         base unit; a conversion with its own price should return that instead.
+        """
+
+    def bulk_discount(self, *, product: Any, unit_name: str, quantity: int, unit_price: Decimal) -> Decimal:
+        """
+        The automatic discount the product's bulk discount rules give a line of
+        `quantity` x `unit_name` at `unit_price` (0 when no rule qualifies).
         """
 
 _registry: dict[str, InvoicePorts] = {}

@@ -20,6 +20,7 @@ from core.applications.products.queryset import (
 )
 from pgvector.django import VectorField
 
+from core.helper.enums import BulkDiscountTypeChoices
 from core.helper.enums import ProductStatusChoices
 from core.helper.enums import ProductTypeChoices
 from core.helper.enums import TaxConfigChoices
@@ -545,18 +546,32 @@ class ProductVariant(TimeBasedModel):
 
 class ProductBulkDiscount(TimeBasedModel):
     """
-    Bulk purchase discount rules for a specific product.
-    e.g. Buy 4 or more, get a 40 NGN discount per item.
+    Bulk purchase discount rules for a specific product, applied automatically when
+    a sale, cart or invoice line qualifies (products.bulk_discounts).
+    e.g. Buy 4 or more cartons, get NGN 500 off the line.
     """
     product = auto_prefetch.ForeignKey(
         Product, on_delete=models.CASCADE, related_name="bulk_discounts"
     )
+    unit_name = models.CharField(
+        max_length=10,
+        choices=UnitOfMeasureChoices.choices,
+        null=True,
+        blank=True,
+        help_text=_("The selling unit the quantity is counted in (e.g. 'carton'). Empty = the base unit."),
+    )
     min_quantity = models.PositiveIntegerField(
-        help_text=_("Minimum number of items required to trigger this discount.")
+        help_text=_("Minimum quantity, in this rule's unit, that triggers the discount.")
+    )
+    discount_type = models.CharField(
+        max_length=12,
+        choices=BulkDiscountTypeChoices.choices,
+        default=BulkDiscountTypeChoices.PER_UNIT,
+        help_text=_("per_unit: amount off each unit; line_total: amount off the line once; percent: % off."),
     )
     discount_amount = models.DecimalField(
         max_digits=12, decimal_places=2,
-        help_text=_("Fixed discount amount applied.")
+        help_text=_("NGN amount (per_unit, line_total) or percentage 0-100 (percent).")
     )
 
     class Meta(auto_prefetch.Model.Meta):
@@ -565,7 +580,8 @@ class ProductBulkDiscount(TimeBasedModel):
         ordering = ["min_quantity"]
 
     def __str__(self):
-        return f"Buy {self.min_quantity}+ get {self.discount_amount} off"
+        unit = self.unit_name or "base unit"
+        return f"Buy {self.min_quantity}+ {unit} get {self.discount_amount} off ({self.discount_type})"
 
 
 class ProductUnitConversion(TimeBasedModel):
@@ -579,6 +595,15 @@ class ProductUnitConversion(TimeBasedModel):
         max_length=10,
         choices=UnitOfMeasureChoices.choices,
         help_text=_("Name of the alternative unit, e.g. 'carton'.")
+    )
+    # The business's own wording for this unit, shown instead of the standard label
+    # (e.g. unit 'tray' shown as "Display tray (12 sachets)"). The unit itself stays
+    # from the fixed list, so stock, reports and imports are unaffected.
+    display_name = models.CharField(
+        max_length=60,
+        blank=True,
+        default="",
+        help_text=_("Optional name shown for this unit, e.g. 'Display tray (12 sachets)'."),
     )
     multiplier = models.DecimalField(
         max_digits=10, decimal_places=3,

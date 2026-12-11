@@ -23,6 +23,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction
 from django.db.models import Q
+from django.db.models import Sum
 from django.utils import timezone
 
 from core.applications.customers.models import Customer
@@ -186,6 +187,9 @@ class _PricedItem:
     unit_multiplier: Decimal
     unit_price: Decimal
     description: str
+    # From the product's bulk discount rules; applied automatically, no approval needed.
+    bulk_discount: Decimal = Decimal("0.00")
+    unit_display_name: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +225,12 @@ class _Row(NamedTuple):
 # --------------------------------------------------------------------------- #
 # Generic helpers
 # --------------------------------------------------------------------------- #
+
+
+def _extra_discount(invoice: Invoice) -> Decimal:
+    """The discount a user gave on the invoice: its total discount minus the automatic bulk part."""
+    bulk = InvoiceItem.objects.for_invoice(invoice).aggregate(total=Sum("bulk_discount"))["total"]
+    return invoice.discount_amount - (bulk or Decimal(0))
 
 
 def _document_total(subtotal: Decimal, discount: Decimal, tax: Decimal, *, prices_include_tax: bool) -> Decimal:
@@ -757,9 +767,10 @@ def _resolve_line_unit(
     variant: Any,
     line: InvoiceLineInput,
     base_price: Decimal,
-) -> tuple[str, Decimal, Decimal]:
+) -> tuple[str, Decimal, Decimal, str]:
     if not line.unit_name:
-        return UnitOfMeasureChoices.PIECE, Decimal(1), base_price
+        # The product's own base unit (was always labelled "pcs", even for a product sold by the kg).
+        return product.unit_of_measurement or UnitOfMeasureChoices.PIECE, Decimal(1), base_price, ""
 
     resolution = get_invoice_ports().resolve_unit(
         organization=organization,
@@ -772,7 +783,7 @@ def _resolve_line_unit(
     if not 0 < multiplier <= MAX_MULTIPLIER:
         msg = "The unit multiplier must be greater than zero."
         raise InvoiceValidationError(msg, detail={"product_id": str(product.pk)})
-    return resolution.unit_name, multiplier, resolution.unit_price
+    return resolution.unit_name, multiplier, resolution.unit_price, getattr(resolution, "display_name", "") or ""
 
 
 def _price_lines(
@@ -795,7 +806,7 @@ def _price_lines(
             for p in _model("products", "Product").objects.filter(
                 organization=organization,
                 pk__in=product_ids,
-            )
+            ).prefetch_related("bulk_discounts")  # one query for every line's bulk rules
         }
         variants = (
             {
@@ -841,7 +852,7 @@ def _price_lines(
             msg = "Product has no valid sale price."
             raise InvoiceValidationError(msg, detail={"product_id": str(product.pk)})
 
-        unit_name, multiplier, unit_price = _resolve_line_unit(
+        unit_name, multiplier, unit_price, display_name = _resolve_line_unit(
             organization, product, variant, line, _money(base_price)
         )
         unit_price = _money(unit_price)
@@ -850,6 +861,11 @@ def _price_lines(
             raise InvoiceValidationError(msg, detail={"product_id": str(product.pk)})
 
         text = (line.description or "").strip() or (product.name or "").strip()
+        bulk = _money(
+            get_invoice_ports().bulk_discount(
+                product=product, unit_name=unit_name, quantity=line.quantity, unit_price=unit_price
+            )
+        )
         priced.append(
             _PricedItem(
                 product_id=product.pk,
@@ -859,6 +875,8 @@ def _price_lines(
                 unit_multiplier=multiplier,
                 unit_price=unit_price,
                 description=text[:255],
+                bulk_discount=min(max(bulk, Decimal(0)), unit_price * line.quantity),
+                unit_display_name=display_name[:60],
             )
         )
     return priced
@@ -871,6 +889,11 @@ def _calculate_totals(
     discount_amount: Decimal | int | str,
     discount_approval_id: Any = None,
 ) -> _Totals:
+    """
+    `discount_amount` is the EXTRA discount the user gives (it needs rights/approval);
+    bulk discounts from the products' rules are added on top automatically, and the
+    invoice's discount is the two together.
+    """
     ports = get_invoice_ports()
     subtotal = _money(sum((i.unit_price * i.quantity for i in items), Decimal(0)))
     if subtotal > MAX_MONEY:
@@ -879,24 +902,26 @@ def _calculate_totals(
         # fail at the database instead of as a validation error.
         msg = "The invoice subtotal is too large."
         raise InvoiceValidationError(msg, detail={"subtotal": str(subtotal)})
-    discount = _money(discount_amount)
-    if discount < 0:
+    bulk = _money(sum((i.bulk_discount for i in items), Decimal(0)))
+    extra = _money(discount_amount)
+    if extra < 0:
         msg = "The discount cannot be negative."
-        raise InvoiceValidationError(msg, detail={"discount": str(discount)})
-    if discount > subtotal:
+        raise InvoiceValidationError(msg, detail={"discount": str(extra)})
+    if extra > subtotal - bulk:
         msg = "The discount cannot exceed the subtotal."
         raise InvoiceValidationError(
             msg,
-            detail={"subtotal": str(subtotal), "discount": str(discount)},
+            detail={"subtotal": str(subtotal), "bulk_discount": str(bulk), "discount": str(extra)},
         )
-    if discount:
+    if extra:
         ports.validate_discount(
             actor=actor,
             organization=organization,
             subtotal=subtotal,
-            discount=discount,
+            discount=extra,
             approval_id=discount_approval_id,
         )
+    discount = bulk + extra
 
     taxable = subtotal - discount
     tax = _money(
@@ -932,7 +957,13 @@ def _allocate_line_amounts(
     taxable value is zero has no line to sit on and is refused.
     """
     gross = [i.unit_price * i.quantity for i in items]
-    discounts = allocate_amount(totals.discount, gross)
+    # Each line keeps its own bulk discount; the extra (invoice-wide) discount is
+    # shared over what is left of each line.
+    bulk = [i.bulk_discount for i in items]
+    remaining = [g - b for g, b in zip(gross, bulk, strict=True)]
+    extra = totals.discount - sum(bulk, Decimal(0))
+    shares = allocate_amount(extra, remaining) if extra else [Decimal("0.00")] * len(items)
+    discounts = [b + s for b, s in zip(bulk, shares, strict=True)]
     taxable = [g - d for g, d in zip(gross, discounts, strict=True)]
     if totals.tax > 0 and not any(base > 0 for base in taxable):
         msg = "Tax cannot be charged on an invoice with no taxable amount."
@@ -962,6 +993,8 @@ def _build_items(
             unit_multiplier=item.unit_multiplier,
             unit_price=item.unit_price,
             discount_amount=share.discount,
+            bulk_discount=item.bulk_discount,
+            unit_display_name=item.unit_display_name,
             tax_amount=share.tax,
             tax_rate=share.tax_rate,
         )
@@ -1217,6 +1250,8 @@ def issue_invoice_for_sale(
                 ),
                 unit_price=_money(line.unit_price),
                 discount_amount=_money(line.discount),
+                bulk_discount=_money(line.bulk_discount),
+                unit_display_name=(getattr(line, "unit_display_name", "") or "")[:60],
                 tax_amount=_money(line.tax),
                 tax_rate=_decimal(line.tax_rate, RATE_STEP, field="tax rate"),
             )
@@ -1447,7 +1482,7 @@ def update_draft_invoice(
         organization,
         actor,
         items,
-        invoice.discount_amount if discount_amount is None else discount_amount,
+        _extra_discount(invoice) if discount_amount is None else discount_amount,
         discount_approval_id,
     )
     amounts = _allocate_line_amounts(items, totals)
@@ -1785,8 +1820,9 @@ def void_and_correct(
         warehouse_id=original.warehouse_id,
         lines=lines,
         due_date=due_date,
+        # The bulk part is recalculated from the new lines; only the extra discount carries over.
         discount_amount=(
-            original.discount_amount if discount_amount is None else discount_amount
+            _extra_discount(original) if discount_amount is None else discount_amount
         ),
         discount_approval_id=discount_approval_id,
         notes=(original.notes or "") if notes is None else notes,

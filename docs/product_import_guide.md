@@ -76,7 +76,7 @@ rename a heading.
 | Cost price | Cost, Purchase cost, Buying price | 0 or more. Needs `EDIT_PRODUCT_COSTS` |
 | Category | Product category | Matched by name, any case. New ones created if `create_missing` |
 | Brand | Brand name, Manufacturer | As category |
-| Unit | Unit of measurement, UOM | pcs, kg, g, l, ml, box, pack, carton, dozen, m, other (also "pieces", "litre", "ctn"...) |
+| Unit | Unit of measurement, UOM | Any unit from `GET /api/units/`: e.g. pcs, kg, l, yd, sqm, bag, crate, sachet, mudu, derica. Names and plurals work too ("pieces", "litres", "bags", "yards", "sq ft", "ctn"). Leave empty for pcs. "Other" is no longer accepted. Full unit list: [units_and_bulk_discounts_guide_v1.0.md](units_and_bulk_discounts_guide_v1.0.md) |
 | Type | Product type | physical (default), service, digital, consumable, non-stock. Bundles can't be imported. |
 | Opening quantity | Quantity, Qty, Stock, Opening stock | Whole number. Needs `location`. Not for services, digital or non-stock items |
 | Minimum stock | Reorder level, Min stock | Whole number (low-stock alert level) |

@@ -32,10 +32,20 @@ class SaleItemSerializer(serializers.ModelSerializer):
         model = SaleItem
         fields = [
             'id', 'sale', 'product', 'variant', 'product_name', 'product_sku',
-            'quantity', 'returned_quantity', 'unit_name', 'unit_multiplier',
-            'unit_price', 'discount', 'discount_type', 'tax', 'tax_rate', 'total'
+            'quantity', 'returned_quantity', 'unit_name', 'unit_display_name', 'unit_multiplier',
+            'unit_price', 'discount', 'bulk_discount', 'discount_type', 'tax', 'tax_rate', 'total'
         ]
-        read_only_fields = ['total', 'returned_quantity', 'unit_multiplier']
+        read_only_fields = ['total', 'returned_quantity', 'unit_multiplier', 'bulk_discount', 'unit_display_name']
+        extra_kwargs = {  # noqa: RUF012
+            'unit_display_name': {
+                'help_text': "The product's own name for the unit when sold (e.g. \"Display tray (12 sachets)\"). "
+                             "Show it instead of the unit label when not empty.",
+            },
+            'bulk_discount': {
+                'help_text': "The part of `discount` from the product's bulk discount rules (applied "
+                             "automatically). 0 when no rule applied.",
+            },
+        }
 
 class SaleItemCreateSerializer(serializers.ModelSerializer):
     class Meta:

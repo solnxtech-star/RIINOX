@@ -161,11 +161,30 @@ class ProductVariantSerializer(serializers.ModelSerializer):
 class ProductBulkDiscountSerializer(serializers.ModelSerializer):
     class Meta:
         model = ProductBulkDiscount
-        fields = ['id', 'min_quantity', 'discount_amount']
+        fields = ['id', 'unit_name', 'min_quantity', 'discount_type', 'discount_amount']
+        extra_kwargs = {  # noqa: RUF012
+            'unit_name': {
+                'required': False, 'allow_null': True,
+                'help_text': "The unit the quantity is counted in: the product's base unit or one of its "
+                             "unit_conversions (e.g. 'carton'). Leave out for the base unit.",
+            },
+            'min_quantity': {
+                'min_value': 1,
+                'help_text': "Buy this many or more (in `unit_name`) for the discount to apply.",
+            },
+            'discount_type': {
+                'required': False,
+                'help_text': "`per_unit` (default): NGN off each unit. `line_total`: NGN off the line once. "
+                             "`percent`: % off the line value (0-100).",
+            },
+            'discount_amount': {
+                'help_text': "NGN amount for per_unit / line_total, or the percentage for percent.",
+            },
+        }
 
     def validate_discount_amount(self, value):
-        if value < 0:
-            raise serializers.ValidationError('Discount amount cannot be negative.')
+        if value <= 0:
+            raise serializers.ValidationError('The discount must be more than 0.')
         return value
 
 
@@ -181,18 +200,29 @@ class ProductUnitConversionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ProductUnitConversion
-        fields = ['id', 'unit_name', 'multiplier', 'price_override', 'effective_price', 'price_is_custom']
+        fields = ['id', 'unit_name', 'display_name', 'multiplier', 'price_override', 'effective_price',
+                  'price_is_custom']
         extra_kwargs = {  # noqa: RUF012
+            'display_name': {
+                'required': False, 'allow_blank': True,
+                'help_text': "Optional: the business's own name for this unit, shown on the product, cart, "
+                             "receipt and invoice instead of the standard label (unit `tray` shown as "
+                             "\"Display tray (12 sachets)\"). Up to 60 characters. `unit_name` still comes "
+                             "from GET /api/units/.",
+            },
             'multiplier': {
                 'required': False, 'allow_null': True,
                 'help_text': "How many base units one of this unit holds (carton of 12 -> 12). Filled in "
-                             "automatically for fixed units (1 l = 1000 ml, 1 kg = 1000 g, 1 dozen = 12 pcs). "
+                             "automatically for fixed units (1 l = 1000 ml, 1 kg = 1000 g, 1 dozen = 12 pcs, 1 yd = 3 ft). "
                              "Must be at least 1: the base unit is the smallest unit you sell. See GET /api/units/.",
             },
         }
 
     def get_price_is_custom(self, obj) -> bool:
         return getattr(obj, "price_override", None) is not None
+
+    def validate_display_name(self, value):
+        return " ".join((value or "").split())  # trim and collapse spaces
 
     def validate_multiplier(self, value):
         if value is not None and value <= 0:

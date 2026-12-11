@@ -111,6 +111,7 @@ class PricedLine:
     total: Decimal
     available_quantity: int | None  # in this line's unit; None for products that don't track stock
     in_stock: bool = True
+    bulk_discount: Decimal = ZERO  # the part of `discount` from the product's bulk discount rules
 
 
 @dataclass
@@ -136,7 +137,7 @@ class PricedCart:
 def _load_items(cart: Cart) -> list[CartItem]:
     return list(
         cart.items.select_related("product", "variant")
-        .prefetch_related("product__unit_conversions")
+        .prefetch_related("product__unit_conversions", "product__bulk_discounts")
         .order_by("created_at")
     )
 
@@ -227,6 +228,7 @@ def price_cart(cart: Cart, items: list[CartItem] | None = None) -> PricedCart:
                 total=(subtotal - discount) + (ZERO if include else tax),
                 available_quantity=available_quantity,
                 in_stock=in_stock,
+                bulk_discount=line["bulk_discount"] if line else ZERO,
             )
         )
         if not in_stock:

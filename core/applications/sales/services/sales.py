@@ -24,7 +24,10 @@ from core.applications.payment.services import (
     payment_status,
     record_invoice_payment,
 )
+from core.applications.products.bulk_discounts import ZERO
+from core.applications.products.bulk_discounts import best_bulk_discount
 from core.applications.products.services import get_unit_multiplier
+from core.applications.products.services import unit_display_name
 from core.applications.sales.models import Sale, SaleItem
 from core.applications.sales.services.audit import (
     record_sale_audit_event,
@@ -156,8 +159,14 @@ def _build_lines(
         if unit_price < 0:
             msg = "A unit price cannot be negative."
             raise SaleValidationError(msg, detail={"product_id": str(product.pk)})
-        if catalog_price is not None and unit_price != _money(catalog_price):
+        price_overridden = catalog_price is not None and unit_price != _money(catalog_price)
+        if price_overridden:
             overrides += 1
+
+        # Bulk discount rules apply automatically at the catalog price. A price the
+        # cashier set by hand is already a negotiated price, so no rule stacks on it.
+        bulk = ZERO if price_overridden else best_bulk_discount(product, unit_name, quantity, unit_price)
+        manual = _money(raw.get("discount") or 0, field="discount")
 
         lines.append(
             {
@@ -168,8 +177,12 @@ def _build_lines(
                 "quantity": quantity,
                 "unit_name": unit_name,
                 "unit_multiplier": unit_multiplier,
+                "unit_display_name": unit_display_name(product, unit_name),
                 "unit_price": unit_price,
-                "discount": _money(raw.get("discount") or 0, field="discount"),
+                # The bigger of a manual line discount and the bulk rule wins; they never stack.
+                "discount": max(manual, bulk),
+                "bulk_discount": bulk if bulk >= manual and bulk > 0 else ZERO,
+                "_manual_discount": manual,
             }
         )
 
@@ -180,14 +193,18 @@ def _build_lines(
         raise SaleValidationError(msg, detail={"discount": str(discount)})
 
     if discount:
-        if any(line["discount"] for line in lines):
+        if any(line["_manual_discount"] for line in lines):
             msg = "Give the discount on the sale or on its lines, not both."
             raise SaleValidationError(msg, detail={"discount": str(discount)})
-        if discount > sum(gross, Decimal(0)):
+        # A sale-wide discount comes off what is left after bulk discounts.
+        remaining = [g - line["discount"] for line, g in zip(lines, gross, strict=True)]
+        if discount > sum(remaining, Decimal(0)):
             msg = "The discount cannot exceed the subtotal."
             raise SaleValidationError(msg, detail={"discount": str(discount)})
-        for line, share in zip(lines, allocate_amount(discount, gross), strict=True):
-            line["discount"] = share
+        for line, share in zip(lines, allocate_amount(discount, remaining), strict=True):
+            line["discount"] = line["discount"] + share
+    for line in lines:
+        del line["_manual_discount"]
 
     for line, line_gross in zip(lines, gross, strict=True):
         if line["discount"] > line_gross:

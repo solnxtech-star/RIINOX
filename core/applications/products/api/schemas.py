@@ -36,7 +36,14 @@ PRODUCT_CREATE_EXAMPLE = {
     ],
     "bulk_discounts": [
         {
+            "unit_name": "carton",
+            "min_quantity": 4,
+            "discount_type": "line_total",
+            "discount_amount": "500.00",
+        },
+        {
             "min_quantity": 10,
+            "discount_type": "per_unit",
             "discount_amount": "100.00",
         },
     ],

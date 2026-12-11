@@ -71,6 +71,8 @@ def build_sale_snapshot(sale: Sale) -> SaleSnapshot:
                 discount=item.discount,
                 tax=item.tax,
                 tax_rate=item.tax_rate,
+                bulk_discount=item.bulk_discount,
+                unit_display_name=item.unit_display_name,
             )
             for item in items
         ),

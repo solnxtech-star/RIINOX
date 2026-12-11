@@ -8,7 +8,10 @@ from core.helper.enums import PaymentMethod
 from core.helper.enums import UnitOfMeasureChoices
 
 # The only accepted unit names (SaleItem / unit conversions use these choices).
-UNIT_NAMES_NOTE = ", ".join(f"`{value}`" for value in UnitOfMeasureChoices.values)
+UNIT_NAMES_NOTE = (
+    "the unit values listed by `GET /api/units/` (e.g. `pcs`, `kg`, `carton`, `bag`; "
+    f"{len(UnitOfMeasureChoices.values) - 1} in all)"
+)
 
 PAYMENT_METHODS_NOTE = (
     "One of: " + ", ".join(f"`{value}`" for value in PaymentMethod.values) + ". Case-insensitive "

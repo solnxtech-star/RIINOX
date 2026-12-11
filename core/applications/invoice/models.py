@@ -307,12 +307,16 @@ class InvoiceItem(TimeBasedModel):
         default=UnitOfMeasureChoices.PIECE,
     )
     unit_multiplier = models.DecimalField(max_digits=10, decimal_places=3, default=1)
+    # Snapshot of the product's own name for the unit ("" = standard label).
+    unit_display_name = models.CharField(max_length=60, blank=True, default="")
     unit_price = models.DecimalField(
         max_digits=12,
         decimal_places=2,
         help_text=_("Price per line unit at sale time."),
     )
     discount_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # The part of `discount_amount` from the product's bulk discount rules (automatic).
+    bulk_discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     tax_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     tax_rate = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     extra_data = models.JSONField(default=dict, blank=True, null=True)

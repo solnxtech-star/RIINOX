@@ -611,14 +611,21 @@ class UnitCatalogView(APIView):
         tags=["Products"],
         summary="Units of measure and allowed conversions",
         description=(
-            "For the unit pickers on the product form. Each unit has a `kind` (count, weight, volume, length, "
-            "packaging, other) and `converts_to`: the units a product with this BASE unit may also be sold in.\n\n"
+            "The full, closed list of units for the pickers on the product form: users choose from it and "
+            "can't add their own. Each unit has a `kind` (count, weight, volume, length, area, time, "
+            "packaging, local) and `converts_to`: the units a product with this BASE unit may also be sold in. "
+            "Group the dropdown by `kind`.\n\n"
             "* Pick the base unit first: the **smallest** unit the product is sold in (stock is counted in it).\n"
             "* Then offer only that unit's `converts_to` for the other units. A product counted in millilitres "
-            "can also be sold by the litre, box, pack or carton; never by the kilogram or the metre.\n"
-            "* `fixed_multiplier` is set for exact conversions (1 l = 1000 ml, 1 kg = 1000 g, 1 dozen = 12 pcs): "
-            "fill it in and lock the field. Otherwise (packaging) ask how many base units it holds.\n\n"
-            "The same rules are enforced when a product is saved (`400` on `unit_conversions`)."
+            "can also be sold by the litre, box, crate or carton; never by the kilogram or the metre. "
+            "Packaging (bag, crate, sachet...) and local market measures (mudu, derica, paint) can hold anything.\n"
+            "* `fixed_multiplier` is set for exact conversions (1 l = 1000 ml, 1 kg = 1000 g, 1 dozen = 12 pcs, "
+            "1 yd = 3 ft, 1 day = 24 hr): fill it in and lock the field. Otherwise ask how many base units it "
+            "holds (1 to 9,999,999.999).\n"
+            "* `other` is retired and not listed: new products can't use it. Older products that already have "
+            "it still load; once changed to a real unit they can't go back.\n\n"
+            "The same rules are enforced when a product is saved (`400` on `unit_of_measurement` or "
+            "`unit_conversions`)."
         ),
         responses={200: OpenApiTypes.OBJECT},
     )

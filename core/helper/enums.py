@@ -196,6 +196,13 @@ class UnitOfMeasureChoices(TextChoices):
     # in the unit picker and refused on new products (see units.RETIRED_UNITS).
     OTHER = "other", _("Other")
 
+class BulkDiscountTypeChoices(TextChoices):
+    """How a bulk discount rule's amount is taken off a qualifying line."""
+    PER_UNIT = "per_unit", _("Amount off each unit")
+    LINE_TOTAL = "line_total", _("Amount off the line total")
+    PERCENT = "percent", _("Percentage off")
+
+
 class VendorStatusChoices(TextChoices):
     """
     Represents the lifecycle status of a vendor/supplier in the system.

@@ -10,6 +10,7 @@ from core.applications.invoice.services import sales_adapters as sales_adapter
 from core.applications.invoice.services.ports import APPROVAL_CREDIT_OVERRIDE
 from core.applications.invoice.services.ports import APPROVAL_INVOICE_VOID
 from core.applications.invoice.services.ports import UnitResolution
+from core.applications.products.bulk_discounts import best_bulk_discount
 from core.applications.products.models import Product
 from core.applications.products.models import ProductUnitConversion
 from core.applications.products.tax import TaxPolicy
@@ -78,7 +79,11 @@ class DefaultInvoicePorts:
             unit_name=conversion.unit_name,
             multiplier=conversion.multiplier,
             unit_price=price.quantize(_CENT, rounding=ROUND_HALF_UP),
+            display_name=conversion.display_name or "",
         )
+
+    def bulk_discount(self, *, product, unit_name, quantity, unit_price):
+        return best_bulk_discount(product, unit_name, quantity, unit_price)
 
     # --- inventory app (standalone invoices only) ---
     def deduct_stock(self, invoice, lines):

@@ -278,7 +278,7 @@ curl -s -X POST "${API_BASE}/products/" \
     "organization": "'${ORG_A_ID}'",
     "name": "A4 Copy Paper 80gsm Ream",
     "sku": "PAP-A4-80G",
-    "unit_of_measurement": "ream",
+    "unit_of_measurement": "pack",
     "purchase_cost": "3500.00",
     "customer_sale_price": "5000.00",
     "quantity_in_stock": 100,
@@ -334,7 +334,7 @@ curl -s -X POST "${API_BASE}/products/" \
     ],
     "unit_conversions": [
       {
-        "unit_name": "Carton (24 Pcs)",
+        "unit_name": "carton",
         "multiplier": "24.000",
         "price_override": "6000.00"
       }

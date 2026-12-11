@@ -13,6 +13,12 @@ class TestInvoicePorts:
     def resolve_unit(self, *, organization, product, variant, unit_name, base_price) -> UnitResolution:
         return UnitResolution(unit_name=unit_name, multiplier=Decimal("1"), unit_price=base_price)
 
+    def bulk_discount(self, *, product, unit_name, quantity, unit_price) -> Decimal:
+        # The real rule: it's pure arithmetic over the product's own rows.
+        from core.applications.products.bulk_discounts import best_bulk_discount
+
+        return best_bulk_discount(product, unit_name, quantity, unit_price)
+
     def authorize(self, actor, organization, permission) -> None:
         pass
 
@@ -68,6 +74,8 @@ class TestInvoicePorts:
                     discount=item.discount,
                     tax=item.tax,
                     tax_rate=item.tax_rate,
+                    bulk_discount=item.bulk_discount,
+                    unit_display_name=item.unit_display_name,
                 )
                 for item in items
             ),

@@ -136,9 +136,14 @@ class SaleItem(TimeBasedModel):
         default=UnitOfMeasureChoices.PIECE
     )
     unit_multiplier = models.DecimalField(max_digits=10, decimal_places=3, default=1.0)
+    # Snapshot of the product's own name for the unit at sale time ("" = standard label).
+    unit_display_name = models.CharField(max_length=60, blank=True, default="")
 
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
     discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    # The part of `discount` that came from the product's bulk discount rules
+    # (applied automatically); the rest is a manual or sale-wide discount.
+    bulk_discount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     discount_type = models.CharField(
         max_length=20, choices=DiscountTypeChoices.choices, default=DiscountTypeChoices.FIXED
     )

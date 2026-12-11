@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from core.applications.products.services import unit_display_name
 from core.applications.sales.models import CartStatus
 from core.helper.serializer_fields import PaymentMethodField
 
@@ -101,12 +102,21 @@ class CartLineSerializer(serializers.Serializer):
     product = serializers.SerializerMethodField()
     variant = serializers.SerializerMethodField()
     unit_name = serializers.CharField(source="item.unit_name")
+    unit_display_name = serializers.SerializerMethodField(
+        help_text="The product's own name for this unit (e.g. \"Display tray (12 sachets)\"); \"\" = use the "
+                  "standard unit label.",
+    )
     quantity = serializers.IntegerField(source="item.quantity")
     unit_price = serializers.DecimalField(**MONEY)
     catalog_price = serializers.DecimalField(allow_null=True, **MONEY)
     price_overridden = serializers.BooleanField()
     subtotal = serializers.DecimalField(**MONEY)
     discount = serializers.DecimalField(**MONEY)
+    bulk_discount = serializers.DecimalField(
+        **MONEY,
+        help_text="The part of `discount` from the product's bulk discount rules (automatic, e.g. 4+ cartons "
+                  "= NGN 500 off). Show it as 'Bulk discount'. 0 when no rule applies.",
+    )
     tax = serializers.DecimalField(**MONEY)
     tax_rate = serializers.DecimalField(max_digits=7, decimal_places=4)
     total = serializers.DecimalField(**MONEY)
@@ -114,6 +124,9 @@ class CartLineSerializer(serializers.Serializer):
         allow_null=True, help_text="In stock at the cart's location, in this line's unit. null = not tracked."
     )
     in_stock = serializers.BooleanField()
+
+    def get_unit_display_name(self, line) -> str:
+        return unit_display_name(line.item.product, line.item.unit_name)  # uses the cart's prefetch
 
     def get_product(self, line) -> dict:
         product = line.item.product

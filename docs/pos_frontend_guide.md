@@ -9,6 +9,10 @@ All paths start with `/api/organizations/{org_id}`. Send the JWT as usual. Ids a
 > **Update (30 Nov 2026): returns now need a manager's approval.** Existing endpoints and request bodies are
 > unchanged; responses only gained fields. See [§11](#11-returns-and-approvals) for what to add.
 
+> **Update (11 Dec 2026): bulk discounts and unit display names.** Cart, sale and invoice lines gained
+> `bulk_discount` and `unit_display_name`; bulk discounts apply automatically. Nothing you send changes.
+> Full details: [units_and_bulk_discounts_guide_v1.0.md](units_and_bulk_discounts_guide_v1.0.md).
+
 ---
 
 ## 1. The one rule
@@ -31,13 +35,14 @@ Because the cart lives on the server, it survives a page refresh, a closed tab, 
 |---|---|---|
 | Opens the sales screen | `POST /carts/` `{"location": "<warehouse_id>"}` | Returns the cashier's cart at that location: `201` if new, `200` if it already existed. Store `id`. Call this on every screen load. |
 | Scans or taps a product | `POST /carts/{id}/items/` `{"product_id": "..."}` | `quantity` defaults to 1. Adding the same product again **increases the quantity** of the existing line. |
-| Sells by pack size | same, with `"unit_name": "carton"` | The unit must be the product's base unit or one of its unit conversions. Price is the carton price. |
+| Sells by pack size | same, with `"unit_name": "carton"` | The unit must be the product's base unit or one of its unit conversions. Price is the carton price. If the line's `unit_display_name` isn't empty (the business's own name, e.g. "Display tray (12 sachets)"), show it instead of the unit label. |
 | Changes a quantity | `PATCH /carts/{id}/items/{line_id}/` `{"quantity": 3}` | `0` removes the line. |
 | Removes a line | `DELETE /carts/{id}/items/{line_id}/` | |
-| Gives a line discount | `PATCH .../items/{line_id}/` `{"discount": "200.00"}` | Needs `APPLY_DISCOUNT`. |
+| Gives a line discount | `PATCH .../items/{line_id}/` `{"discount": "200.00"}` | Needs `APPLY_DISCOUNT`. If the line also qualifies for a bulk discount, the bigger of the two is used; they don't add up. |
+| Buys enough for a bulk discount | nothing to send | Applied automatically from the product's bulk discount rules (e.g. 4+ cartons = ₦500 off the line). Shown as `bulk_discount` on the line. No `APPLY_DISCOUNT` needed. Not applied when the price was overridden. |
 | Overrides a price | `PATCH .../items/{line_id}/` `{"unit_price": "250.00"}` | Needs `EDIT_SELLING_PRICE`. `null` returns to the catalog price. |
 | Picks the customer | `PATCH /carts/{id}/` `{"customer_id": "..."}` | Optional: a new cart is already on the **Walk-in Customer** (see §4). `null` switches back to walk-in. |
-| Whole-cart discount | `PATCH /carts/{id}/` `{"discount_amount": "500.00"}` | Needs `APPLY_DISCOUNT`. Not allowed together with line discounts. |
+| Whole-cart discount | `PATCH /carts/{id}/` `{"discount_amount": "500.00"}` | Needs `APPLY_DISCOUNT`. Not allowed together with manual line discounts. Allowed with bulk discounts: it comes off what is left after them. |
 | Empties the cart | `POST /carts/{id}/clear/` | Keeps customer and location. |
 | Pays | `POST /carts/{id}/checkout/` (see §5) | Creates the sale, invoice and receipt. |
 | After a successful checkout | `POST /carts/` again | Gives a fresh empty cart for the next customer. |
@@ -66,12 +71,14 @@ own cart, so switching branch means calling `POST /carts/` with the new location
       "product": {"id": "a2c4e6f8-...", "name": "Coca-Cola 50cl", "sku": "CC5-7K2Q9M"},
       "variant": null,
       "unit_name": "carton",
+      "unit_display_name": "",
       "quantity": 2,
       "unit_price": "3600.00",
       "catalog_price": "3600.00",
       "price_overridden": false,
       "subtotal": "7200.00",
       "discount": "0.00",
+      "bulk_discount": "0.00",
       "tax": "540.00",
       "tax_rate": "7.5000",
       "total": "7740.00",

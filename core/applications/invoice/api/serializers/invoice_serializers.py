@@ -355,7 +355,11 @@ class InvoiceCreateSerializer(LinesInputMixin, ServiceInputSerializer):
     customer_id = IdField()
     warehouse_id = IdField()
     due_date = serializers.DateField(required=False, allow_null=True)
-    discount = MoneyInputField(source="discount_amount", required=False, default=0)
+    discount = MoneyInputField(
+        source="discount_amount", required=False, default=0,
+        help_text="Extra discount on the whole invoice (needs APPLY_DISCOUNT). Bulk discounts from the "
+                  "products' rules are added automatically; don't include them here.",
+    )
     discount_approval_id = IdField(required=False, allow_null=True)
     notes = serializers.CharField(
         required=False,
@@ -588,9 +592,18 @@ class InvoiceItemSerializer(serializers.Serializer):
     description = serializers.CharField(read_only=True, allow_null=True)
     quantity = serializers.IntegerField(read_only=True)
     unit_name = serializers.CharField(read_only=True, allow_null=True)
+    unit_display_name = serializers.CharField(
+        read_only=True,
+        help_text="The product's own name for the unit (e.g. \"Display tray (12 sachets)\"); \"\" = use the "
+                  "standard unit label.",
+    )
     unit_multiplier = serializers.DecimalField(max_digits=10, decimal_places=3, read_only=True)
     unit_price = serializers.DecimalField(read_only=True, **MONEY)
     discount_amount = serializers.DecimalField(read_only=True, **MONEY)
+    bulk_discount = serializers.DecimalField(
+        read_only=True, **MONEY,
+        help_text="The part of `discount_amount` from the product's bulk discount rules (automatic).",
+    )
     tax_amount = serializers.DecimalField(read_only=True, **MONEY)
     tax_rate = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
     line_total = serializers.SerializerMethodField()
@@ -666,7 +679,14 @@ class InvoiceDetailSerializer(InvoiceListSerializer):
     shipping_address = serializers.CharField(read_only=True, allow_blank=True)
 
     subtotal = serializers.DecimalField(read_only=True, **MONEY)
-    discount_amount = serializers.DecimalField(read_only=True, **MONEY)
+    discount_amount = serializers.DecimalField(
+        read_only=True, **MONEY,
+        help_text="All discounts: `bulk_discount_amount` + the extra discount given on the invoice.",
+    )
+    bulk_discount_amount = serializers.SerializerMethodField(
+        help_text="The automatic part of `discount_amount`, from the products' bulk discount rules. When editing "
+                  "a draft, send `discount` = discount_amount - bulk_discount_amount (the extra only).",
+    )
     tax_amount = serializers.DecimalField(read_only=True, **MONEY)
     prices_include_tax = serializers.BooleanField(
         read_only=True,
@@ -680,6 +700,12 @@ class InvoiceDetailSerializer(InvoiceListSerializer):
     extra_data = serializers.DictField(read_only=True)
     sale_id = serializers.CharField(read_only=True, allow_null=True)
     items = InvoiceItemSerializer(many=True, read_only=True)
+
+    @extend_schema_field(serializers.DecimalField(**MONEY))
+    def get_bulk_discount_amount(self, invoice: Any) -> str:
+        # Uses the prefetched items the detail view already loads for `items`.
+        total = sum((item.bulk_discount for item in invoice.items.all()), Decimal(0))
+        return str(Decimal(total).quantize(CENT))
 
     confirmed_by = UserRefSerializer(read_only=True, allow_null=True)
     voided_by = UserRefSerializer(read_only=True, allow_null=True)
