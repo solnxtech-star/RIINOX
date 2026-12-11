@@ -97,7 +97,7 @@ class PaymentServicesTest(TestCase):
             amount=Decimal("40.00"),
             method=PaymentMethod.BANK_TRANSFER,
             actor=self.user,
-            currency="USD",
+            currency="NGN",
         )
         self.invoice.refresh_from_db()
         self.customer.refresh_from_db()
@@ -116,7 +116,7 @@ class PaymentServicesTest(TestCase):
             amount=Decimal("60.00"),
             method=PaymentMethod.CASH,
             actor=self.user,
-            currency="USD",
+            currency="NGN",
         )
         self.invoice.refresh_from_db()
         self.customer.refresh_from_db()
@@ -133,7 +133,7 @@ class PaymentServicesTest(TestCase):
                 amount=Decimal("150.00"),
                 method=PaymentMethod.BANK_TRANSFER,
                 actor=self.user,
-                currency="USD",
+                currency="NGN",
             )
 
     def test_record_invoice_payment_cash_overpayment_returns_change(self):
@@ -142,7 +142,7 @@ class PaymentServicesTest(TestCase):
             amount=Decimal("150.00"),
             method=PaymentMethod.CASH,
             actor=self.user,
-            currency="USD",
+            currency="NGN",
         )
         self.invoice.refresh_from_db()
         self.assertEqual(self.invoice.amount_paid, Decimal("100.00"))
@@ -157,7 +157,7 @@ class PaymentServicesTest(TestCase):
                 amount=Decimal("50.00"),
                 method=PaymentMethod.CASH,
                 actor=self.user,
-                currency="USD",
+                currency="NGN",
             )
 
     def test_record_refund_for_return(self):
@@ -179,7 +179,7 @@ class PaymentServicesTest(TestCase):
             amount=Decimal("100.00"),
             method=PaymentMethod.CASH,
             actor=self.user,
-            currency="USD",
+            currency="NGN",
         )
 
         sale_return = SaleReturn.objects.create(
@@ -212,7 +212,7 @@ class PaymentServicesTest(TestCase):
             amount=Decimal("50.00"),
             method=PaymentMethod.CASH,
             actor=self.user,
-            currency="USD",
+            currency="NGN",
         )
 
         sale_return = SaleReturn.objects.create(

@@ -12,7 +12,9 @@ from core.applications.inventory.tests.factories import (
 )
 
 
-class SalesAPITest(APITestCase):
+class SalesAPIBase(APITestCase):
+    """Shared setup (organization, roles, product, stock, a sale) for sales API tests."""
+
     def setUp(self):
         # 1. Primary Organization & Roles
         self.org = OrganizationFactory()
@@ -92,6 +94,8 @@ class SalesAPITest(APITestCase):
     def returns_url(self):
         return f"/api/organizations/{self.org.id}/sales/returns/"
 
+
+class SalesAPITest(SalesAPIBase):
     # -------------------------------------------------------------------------
     # Owner Lifecycle & Round-Trip Tests
     # -------------------------------------------------------------------------

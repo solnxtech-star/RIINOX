@@ -113,7 +113,9 @@ class SaleCreateSerializer(serializers.ModelSerializer):
             'sales_rep': {'required': False},
             'warehouse': {'required': False, 'allow_null': True},
             'location': {'required': False, 'allow_null': True},
-            'currency': {'required': False, 'default': 'NGN'},
+            # No default: the sale takes the organization's currency (a hard-coded NGN default made
+            # every sale of a non-naira shop fail when its invoice was issued).
+            'currency': {'required': False},
         }
 
     def to_internal_value(self, data):

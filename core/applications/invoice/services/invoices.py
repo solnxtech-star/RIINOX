@@ -1333,7 +1333,8 @@ def create_invoice(
         msg = "The Walk-in Customer can't be invoiced. Sell at the till, or choose a registered customer."
         raise InvoiceValidationError(msg, code="WALK_IN_NOT_INVOICEABLE", detail={"customer_id": str(customer.pk)})
     warehouse = _load_warehouse(organization, warehouse_id, actor=actor)
-    invoice_currency = _resolve_currency(organization, currency)
+    # Locked to the organization's currency, like sale invoices, so totals never mix currencies.
+    invoice_currency = _resolve_currency(organization, currency, must_match_organization=True)
     due = _resolve_due_date(customer, _today(organization), due_date)
     items = _price_lines(organization, lines)
     totals = _calculate_totals(

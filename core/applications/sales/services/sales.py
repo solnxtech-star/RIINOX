@@ -354,7 +354,17 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
     # The goods leave stock in this same transaction (process_sale_inventory_and_ledger
     # below), so a sale is fulfilled the moment it exists.
     data["fulfillment_status"] = SaleFulfillmentStatusChoices.FULFILLED
-    data["currency"] = data.get("currency") or getattr(organization, "currency", None) or "NGN"
+    # A sale is always in its organization's currency, so reports never add two currencies
+    # together. A different currency sent by the client is refused, not silently relabelled.
+    organization_currency = (getattr(organization, "currency", None) or "NGN").strip().upper()
+    requested_currency = str(data.get("currency") or "").strip().upper()
+    if requested_currency and requested_currency != organization_currency:
+        raise SaleValidationError(
+            f"Sales are recorded in the organization's currency ({organization_currency}).",
+            code="CURRENCY_MISMATCH",
+            detail={"currency": requested_currency, "organization_currency": organization_currency},
+        )
+    data["currency"] = organization_currency
     generated_id = not data.get("sale_id")
     if generated_id:
         data["sale_id"] = _new_sale_id()

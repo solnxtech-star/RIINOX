@@ -225,7 +225,15 @@ def record_invoice_payment(
     )
     amount = resolved_payload.amount
     method = resolved_payload.method
-    currency = resolved_payload.currency or getattr(invoice, "currency", None) or "NGN"
+    invoice_currency = (getattr(invoice, "currency", None) or "NGN").strip().upper()
+    requested_currency = str(resolved_payload.currency or "").strip().upper()
+    if requested_currency and requested_currency != invoice_currency:
+        # No exchange rates: a payment is always in the currency of the invoice it pays.
+        raise PaymentValidationError(
+            f"Payments are recorded in the invoice's currency ({invoice_currency}).",
+            detail={"currency": requested_currency, "invoice_currency": invoice_currency},
+        )
+    currency = invoice_currency
     reference = resolved_payload.reference
     description = resolved_payload.description
 

@@ -94,7 +94,7 @@ class PreviewTests(ImportTestBase):
             "Rice,abc,,,,\n"                      # row 4: not a price
             "Beans,900,2.5,,,\n"                  # row 5: half a unit
             "Repairs,5000,3,service,,\n"          # row 6: a service has no stock
-            "Oil,4000,,,gallon,\n"                # row 7: unknown unit
+            "Oil,4000,,,wheelbarrow,\n"           # row 7: unknown unit
             "Consulting,9000,,service,,CON-1\n"   # row 8: a service has no SKU
             "Garri,1200,,,,\n"                    # row 9: fine
             "garri,1300,,,,\n"                    # row 10: same name as row 9

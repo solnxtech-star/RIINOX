@@ -50,6 +50,7 @@ from core.applications.products.models import ProductImport
 from core.applications.products.models import ProductImportImage
 from core.applications.products.models import ProductImportStatus
 from core.applications.products.services import create_product
+from core.applications.products.units import RETIRED_UNITS
 from core.applications.subscriptions.services.entitlements import ensure_subscription_active
 from core.applications.subscriptions.services.entitlements import get_limit
 from core.applications.subscriptions.services.usage import get_usage
@@ -116,9 +117,21 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
 IMAGE_HEADING_WORDS = {"image", "images", "photo", "photos", "picture", "pictures", "pic", "pics"}
 REQUIRED_COLUMNS = ("name", "price")
 
+_OFFERED_UNITS = [u for u in UnitOfMeasureChoices if u.value not in RETIRED_UNITS]
+
 UNIT_ALIASES: dict[str, str] = {
-    **{u.value: u.value for u in UnitOfMeasureChoices},
-    **{str(u.label).lower(): u.value for u in UnitOfMeasureChoices},
+    **{u.value: u.value for u in _OFFERED_UNITS},
+    **{str(u.label).lower(): u.value for u in _OFFERED_UNITS},
+    "paint": "paint", "paint bucket": "paint", "trip": "trip", "truck load": "trip", "truckload": "trip",
+    "tons": "tonne", "ton": "tonne", "tonnes": "tonne", "mt": "tonne",
+    "milligram": "mg", "milligrams": "mg", "ounce": "oz", "ounces": "oz",
+    "pound": "lb", "pounds": "lb", "lbs": "lb",
+    "centilitre": "cl", "centiliter": "cl", "gallons": "gal", "cubic metre": "m3", "cubic meter": "m3",
+    "cbm": "m3", "millimetre": "mm", "millimeter": "mm", "centimetre": "cm", "centimeter": "cm",
+    "inch": "in", "inches": "in", "foot": "ft", "feet": "ft", "yard": "yd", "yards": "yd", "yds": "yd",
+    "square metre": "sqm", "square meter": "sqm", "sq m": "sqm", "m2": "sqm",
+    "square foot": "sqft", "square feet": "sqft", "sq ft": "sqft", "ft2": "sqft",
+    "hour": "hr", "hours": "hr", "hrs": "hr", "pairs": "pair", "sets": "set",
     "piece": "pcs", "pieces": "pcs", "pc": "pcs", "unit": "pcs", "units": "pcs", "each": "pcs", "ea": "pcs",
     "kilogram": "kg", "kilograms": "kg", "kilo": "kg", "kilos": "kg", "kgs": "kg",
     "gram": "g", "grams": "g", "gm": "g",
@@ -128,6 +141,19 @@ UNIT_ALIASES: dict[str, str] = {
     "cartons": "carton", "ctn": "carton", "ctns": "carton", "doz": "dozen", "dozens": "dozen",
     "metre": "m", "metres": "m", "meter": "m", "meters": "m",
 }
+
+
+def _lookup_unit(text: str) -> str | None:
+    """'Bags', 'crates', 'boxes', 'sq ft': exact alias, then without spaces, then the singular."""
+    for candidate in (text, text.replace(" ", "")):
+        if candidate in UNIT_ALIASES:
+            return UNIT_ALIASES[candidate]
+    for suffix in ("es", "s"):
+        if text.endswith(suffix) and text[: -len(suffix)] in UNIT_ALIASES:
+            return UNIT_ALIASES[text[: -len(suffix)]]
+    return None
+
+
 TYPE_ALIASES: dict[str, str] = {
     "physical": ProductTypeChoices.PHYSICAL, "product": ProductTypeChoices.PHYSICAL,
     "goods": ProductTypeChoices.PHYSICAL, "item": ProductTypeChoices.PHYSICAL,
@@ -414,11 +440,11 @@ def _check_row(
 
     unit_text = _normalise(cells.get("unit", ""))
     if unit_text:
-        unit = UNIT_ALIASES.get(unit_text) or UNIT_ALIASES.get(unit_text.replace(" ", ""))
+        unit = _lookup_unit(unit_text)
         if unit:
             data["unit_of_measurement"] = unit
         else:
-            allowed = ", ".join(u.value for u in UnitOfMeasureChoices)
+            allowed = ", ".join(u.value for u in _OFFERED_UNITS)
             errors["unit"] = f"Unknown unit '{cells['unit']}'. Use one of: {allowed}."
 
     no_codes = product_type in NO_STOCK_CODE_TYPES

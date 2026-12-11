@@ -122,17 +122,78 @@ class UnitOfMeasureChoices(TextChoices):
     """
     Represents the unit of measure for products in the inventory.
     This can be used for stock tracking, sales, and reporting.
+
+    The list is closed: users pick from it and can't add their own. Values are
+    stored (max 10 characters), so never rename one; add new units instead.
+    Each unit's kind lives in core.applications.products.units.UNIT_KINDS.
     """
+    # Count
     PIECE = "pcs", _("Piece(s)")
-    KILOGRAM = "kg", _("Kilogram")
+    PAIR = "pair", _("Pair")
+    SET = "set", _("Set")
+    DOZEN = "dozen", _("Dozen")
+    # Weight
+    MILLIGRAM = "mg", _("Milligram")
     GRAM = "g", _("Gram")
-    LITRE = "l", _("Litre")
+    KILOGRAM = "kg", _("Kilogram")
+    TONNE = "tonne", _("Tonne")
+    OUNCE = "oz", _("Ounce")
+    POUND = "lb", _("Pound")
+    # Volume
     MILLILITRE = "ml", _("Millilitre")
+    CENTILITRE = "cl", _("Centilitre")
+    LITRE = "l", _("Litre")
+    GALLON = "gal", _("Gallon")
+    CUBIC_METRE = "m3", _("Cubic metre")
+    # Length
+    MILLIMETRE = "mm", _("Millimetre")
+    CENTIMETRE = "cm", _("Centimetre")
+    METRE = "m", _("Metre")
+    INCH = "in", _("Inch")
+    FOOT = "ft", _("Foot")
+    YARD = "yd", _("Yard")
+    # Area
+    SQUARE_METRE = "sqm", _("Square metre")
+    SQUARE_FOOT = "sqft", _("Square foot")
+    # Time (services)
+    HOUR = "hr", _("Hour")
+    DAY = "day", _("Day")
+    WEEK = "week", _("Week")
+    MONTH = "month", _("Month")
+    SESSION = "session", _("Session")
+    # Packaging
     BOX = "box", _("Box")
     PACK = "pack", _("Pack")
     CARTON = "carton", _("Carton")
-    DOZEN = "dozen", _("Dozen")
-    METRE = "m", _("Metre")
+    CASE = "case", _("Case")
+    CRATE = "crate", _("Crate")
+    BAG = "bag", _("Bag")
+    SACK = "sack", _("Sack")
+    BOTTLE = "bottle", _("Bottle")
+    CAN = "can", _("Can")
+    TIN = "tin", _("Tin")
+    JAR = "jar", _("Jar")
+    SACHET = "sachet", _("Sachet")
+    TUBE = "tube", _("Tube")
+    ROLL = "roll", _("Roll")
+    SHEET = "sheet", _("Sheet")
+    BUNDLE = "bundle", _("Bundle")
+    BALE = "bale", _("Bale")
+    TRAY = "tray", _("Tray")
+    BUCKET = "bucket", _("Bucket")
+    JERRYCAN = "jerrycan", _("Jerrycan")
+    DRUM = "drum", _("Drum")
+    KEG = "keg", _("Keg")
+    PALLET = "pallet", _("Pallet")
+    PLATE = "plate", _("Plate")
+    # Local market measures
+    MUDU = "mudu", _("Mudu")
+    DERICA = "derica", _("Derica")
+    PAINT = "paint", _("Paint (bucket)")
+    CONGO = "congo", _("Congo")
+    TRIP = "trip", _("Trip (truck load)")
+    # Retired: kept only so older products that use it still load. Not offered
+    # in the unit picker and refused on new products (see units.RETIRED_UNITS).
     OTHER = "other", _("Other")
 
 class VendorStatusChoices(TextChoices):

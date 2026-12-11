@@ -24,6 +24,7 @@ from core.applications.products.services import (
     create_product,
     update_product,
 )
+from core.applications.products.units import check_unit_choice
 from core.applications.users.services import has_org_permission
 from core.applications.warehouse.models import Warehouse
 from core.helper.enums import PermissionCode
@@ -333,7 +334,25 @@ class ProductImagesFieldsMixin(serializers.Serializer):
         return request.build_absolute_uri(url) if request is not None and url.startswith("/") else url
 
 
-class ProductSerializer(ProductImagesFieldsMixin, serializers.ModelSerializer):
+class ProductUnitFieldsMixin:
+    """Refuses retired units ("Other") on products, unless the product already has it saved."""
+
+    def _check_unit(self, value, field):
+        current = getattr(self.instance, field, None) if getattr(self, 'instance', None) else None
+        try:
+            check_unit_choice(value, current)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(exc.messages) from None
+        return value
+
+    def validate_unit_of_measurement(self, value):
+        return self._check_unit(value, 'unit_of_measurement')
+
+    def validate_low_stock_alert_unit(self, value):
+        return self._check_unit(value, 'low_stock_alert_unit')
+
+
+class ProductSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, serializers.ModelSerializer):
     batches = ProductBatchSerializer(many=True, read_only=True)
     bulk_discounts = ProductBulkDiscountSerializer(many=True, read_only=True)
     unit_conversions = ProductUnitConversionSerializer(many=True, read_only=True)
@@ -410,7 +429,7 @@ class ProductSerializer(ProductImagesFieldsMixin, serializers.ModelSerializer):
         return data
 
 
-class ProductCreateSerializer(ProductImagesFieldsMixin, serializers.ModelSerializer):
+class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, serializers.ModelSerializer):
     quantity_in_stock = serializers.IntegerField(write_only=True, required=False, default=0, help_text="Initial opening stock quantity")
     warehouse_id = serializers.PrimaryKeyRelatedField(
         queryset=Warehouse.objects.all(),
