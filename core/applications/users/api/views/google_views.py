@@ -11,7 +11,9 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.context import AuditContext
+from core.applications.users.auth_audit import record_auth_event
 from core.applications.users.api.serializers.user_serializers import (
     CustomTokenObtainPairSerializer,
 )
@@ -113,5 +115,6 @@ class GoogleLoginView(APIView):
             serializer.validated_data["credential"], audit_context=AuditContext.from_request(request)
         )
         data = build_auth_payload(result.user, request=request)
+        record_auth_event(result.user, AuditAction.AUTH_LOGIN, request=request, metadata={"method": "google"})
         data["is_new_user"] = result.created
         return Response(data, status=status.HTTP_201_CREATED if result.created else status.HTTP_200_OK)

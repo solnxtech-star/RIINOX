@@ -21,6 +21,7 @@ from rest_framework import generics
 from rest_framework import serializers
 from rest_framework import status
 from rest_framework.decorators import action
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import FormParser
 from rest_framework.parsers import JSONParser
@@ -41,6 +42,10 @@ from core.applications.users.api.serializers.user_serializers import (
 )
 from core.applications.users.api.schemas.users import user_viewset_schema
 from core.applications.users.api.serializers.user_serializers import UserSerializer
+from core.applications.notification.audit.action import AuditAction
+from core.applications.users.auth_audit import keep_after_error_response
+from core.applications.users.auth_audit import record_auth_event
+from core.applications.users.auth_audit import record_failed_login
 from core.applications.users.auth_utils import build_auth_payload
 from core.applications.users.models import User
 from core.applications.users.session_tokens import SESSION_CLAIM
@@ -154,7 +159,20 @@ class TokenObtainPairView(TokenViewBase):
         },
     )
     def post(self, request, *args, **kwargs):
-        return super().post(request, *args, **kwargs)
+        serializer = self.get_serializer(data=request.data)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except AuthenticationFailed as exc:
+            # Wrong password: record it for the account's organizations, and keep it (and the
+            # failed-login alert) although the response is an error, which normally rolls back.
+            record_failed_login(str(request.data.get("email", "")), request=request)
+            response = self.handle_exception(exc)
+            keep_after_error_response()
+            return response
+        except TokenError as e:
+            raise InvalidToken(e.args[0]) from e
+        record_auth_event(serializer.user, AuditAction.AUTH_LOGIN, request=request, metadata={"method": "password"})
+        return Response(serializer.validated_data, status=status.HTTP_200_OK)
 
 
 token_obtain_pair = TokenObtainPairView.as_view()
@@ -669,6 +687,8 @@ class UserViewSet(ModelViewSet):
         * {"all": true}: every device.
         """
         data = request.data if request.method == "POST" else {}
+        record_auth_event(request.user, AuditAction.AUTH_LOGOUT, request=request,
+                          metadata={"all_devices": data.get("all") in (True, "true", "1", 1)})
         if data.get("all") in (True, "true", "1", 1):
             revoke_all_sessions(request.user)
         elif data.get("refresh"):

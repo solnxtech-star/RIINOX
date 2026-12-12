@@ -57,6 +57,7 @@ from core.applications.invoice.models import Invoice
 from core.applications.invoice.models import InvoiceItem
 from core.applications.invoice.queryset import OUTSTANDING_STATUSES
 from core.applications.invoice.queryset import SALE_STATUSES
+from core.applications.notification.audit import presenter as audit_presenter
 from core.applications.notification.models import AuditLog
 from core.applications.products.models import Product
 from core.applications.purchase.models import Purchase
@@ -567,57 +568,13 @@ def _units(value) -> int | str:
 # --------------------------------------------------------------------------- #
 # Recent activity (audit log)
 # --------------------------------------------------------------------------- #
-_ACTIVITY_VERBS = {
-    "sales_order.created": "recorded", "sales_order.fulfilled": "completed",
-    "sales_order.cancelled": "cancelled", "sales_return.created": "processed a return for",
-    "invoice.created": "created", "invoice.confirmed": "confirmed", "invoice.voided": "voided",
-    "invoice.archived": "archived", "invoice.unarchived": "restored",
-    "product.created": "added product", "product.updated": "updated product",
-    "product.archived": "archived product", "product.restored": "restored product",
-    "inventory.adjusted": "adjusted stock of", "inventory.adjustment_rejected": "rejected a stock adjustment for",
-    "inventory.opening_stock_set": "added opening stock for",
-    "purchase_order.created": "created", "purchase_order.approved": "approved",
-    "purchase_order.updated": "updated", "purchase_order.received": "received goods for",
-    "purchase_order.cancelled": "cancelled", "purchase_order.deleted": "deleted",
-    "purchase_order.payment_recorded": "recorded a supplier payment for",
-    "purchase_return.created": "returned goods to the supplier for",
-    "purchase_invoice.recorded": "recorded a supplier invoice for", "purchase_invoice.voided": "voided supplier invoice",
-    "customer.created": "added customer", "customer.updated": "updated customer",
-    "customer.deactivated": "deactivated customer", "customer.deleted": "deleted customer",
-    "customer.credit_adjusted": "changed the credit limit of",
-    "expense.recorded": "recorded expense", "expense.updated": "updated expense", "expense.voided": "voided expense",
-    "location.created": "added location", "location.default_changed": "set the default location to",
-    "invitation.created": "invited", "invitation.accepted": "accepted an invitation to",
-    "membership.role_changed": "changed the role of", "membership.locations_changed": "changed the locations of",
-    "organization.updated": "updated the business settings",
-}
-
-
+# The wording lives in notification.audit.presenter, shared with the audit log page.
 def _actor_name(log: AuditLog) -> str:
-    actor = log.actor
-    if actor is not None and getattr(actor, "name", ""):
-        return actor.name
-    if log.actor_email:
-        return log.actor_email.split("@")[0]
-    return "System"
+    return audit_presenter.actor_name(log)
 
 
 def _activity_message(log: AuditLog, currency: str) -> str:
-    actor = _actor_name(log)
-    verb = _ACTIVITY_VERBS.get(log.action, log.action.replace(".", " ").replace("_", " "))
-    subject = log.resource_repr
-    new = log.new_values or {}
-    meta = log.metadata or {}
-    if log.action.startswith("expense.") and new.get("title"):
-        subject = new["title"] + (f" ({_money_text(Decimal(new['amount']), currency)})" if new.get("amount") else "")
-    elif log.action == "inventory.adjusted" and "quantity_change" in meta:
-        change = int(meta["quantity_change"])
-        return f"{actor} adjusted stock of {subject} by {change:+d}"
-    elif "quantity" in meta:
-        subject = f"{meta['quantity']} units of {subject}" if log.action == "inventory.opening_stock_set" else subject
-    if log.action == "organization.updated":
-        return f"{actor} {verb}"
-    return f"{actor} {verb} {subject}".strip()
+    return audit_presenter.message(log, currency)
 
 
 def recent_activity(ctx: DashboardContext, limit: int) -> dict:

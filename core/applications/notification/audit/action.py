@@ -4,6 +4,11 @@ class AuditAction:
     ORGANIZATION_UPDATED = "organization.updated"
     ORGANIZATION_DEACTIVATED = "organization.deactivated"
     ORGANIZATION_DELETED = "organization.deleted"
+    # Sign-ins: one event per organization the user is an active member of (login isn't
+    # tied to one organization). Failed sign-ins are only recorded for real accounts.
+    AUTH_LOGIN = "auth.login"
+    AUTH_LOGIN_FAILED = "auth.login_failed"
+    AUTH_LOGOUT = "auth.logout"
     AUTH_GOOGLE_SIGNUP = "auth.google_signup"
     AUTH_GOOGLE_LINKED = "auth.google_linked"
     INVITATION_CREATED = "invitation.created"
@@ -75,6 +80,7 @@ class AuditAction:
     # Notification Events
     NOTIFICATION_SETTINGS_UPDATED = "notification_settings.updated"
     AUDIT_LOG_RETENTION_PURGED = "audit_log.retention_purged"  # the 7-year purge records itself
+    AUDIT_LOG_EXPORTED = "audit_log.exported"  # who took a copy of the log, with which filters
 
     # Location Events
     LOCATION_CREATED = "location.created"
