@@ -101,6 +101,11 @@ class CartCheckoutSerializer(_StrictMixin, serializers.Serializer):
         required=False, allow_null=True,
         help_text="Approved credit-limit request (POST approvals/). Only for the person who asked; used once.",
     )
+    discount_approval_id = serializers.UUIDField(
+        required=False, allow_null=True,
+        help_text="Approved discount request (POST approvals/, action invoice.discount), for a discount above "
+                  "the business's cap. Only for the person who asked; used once.",
+    )
 
 
 # --------------------------------------------------------------------------- #

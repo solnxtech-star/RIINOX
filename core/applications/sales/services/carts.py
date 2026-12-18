@@ -575,6 +575,7 @@ def checkout_cart(
     due_date: Any = None,
     scope: LocationScope | None = None,
     credit_approval_id: Any = None,
+    discount_approval_id: Any = None,
 ) -> tuple[Sale, bool]:
     """
     Turn the cart into a Sale with `create_sale` (stock check and deduction,
@@ -600,7 +601,8 @@ def checkout_cart(
             raise _fail("PRODUCT_UNAVAILABLE", f"{item.product.name} is no longer for sale. Remove it.",
                         status.HTTP_409_CONFLICT, item_id=item.pk)
     # Rights can change while a cart is held, so check them again at the till.
-    if cart.discount_amount > 0 or any(item.discount > 0 for item in items):
+    # With an approval, create_sale checks it instead (business.services.check_discount).
+    if (cart.discount_amount > 0 or any(item.discount > 0 for item in items)) and not discount_approval_id:
         _check_discount_rights(actor, organization)
     if any(item.unit_price is not None and item.unit_price != _catalog(item) for item in items):
         _check_price_override_rights(actor, organization)
@@ -617,6 +619,7 @@ def checkout_cart(
             "payment": payment,
             "payments": payments,
             "credit_approval_id": credit_approval_id,
+            "discount_approval_id": discount_approval_id,
             "items": [
                 {k: v for k, v in _item_input(item).items() if not (k == "unit_price" and v is None)}
                 for item in items

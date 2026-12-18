@@ -30,11 +30,11 @@ from django.db.models import When
 from django.db.models.functions import Coalesce
 from django.db.models.functions import TruncDate
 
+from core.applications.business.services import expiry_warning_days
 from core.applications.customers.models import Customer
 from core.applications.dashboard.period import Period
 from core.applications.dashboard.period import _shift_months
 from core.applications.dashboard.services import CENT
-from core.applications.dashboard.services import EXPIRY_WARNING_DAYS
 from core.applications.dashboard.services import MONEY
 from core.applications.dashboard.services import ZERO
 from core.applications.dashboard.services import DashboardContext
@@ -1148,7 +1148,7 @@ def inventory_report(ctx: ReportContext, limit: int = DEFAULT_PAGE_SIZE) -> dict
         inventory_qs.filter(
             batch__isnull=False,
             batch__expiry_date__gte=ctx.today,
-            batch__expiry_date__lte=ctx.today + timedelta(days=EXPIRY_WARNING_DAYS),
+            batch__expiry_date__lte=ctx.today + timedelta(days=expiry_warning_days(ctx.organization)),
         )
         .values("product_id", "product__name", "batch__expiry_date")
         .annotate(units=Sum("quantity"))

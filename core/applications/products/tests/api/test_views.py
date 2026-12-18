@@ -13,7 +13,7 @@ from core.applications.warehouse.models import Warehouse
 EXPECTED_PRODUCT_FIELDS = [
     'id', 'visible', 'created_at', 'updated_at', 'name', 'sku', 'barcode',
     'description', 'quality_grade', 'unit_of_measurement', 'product_type',
-    'tax_config', 'tax_rate', 'track_inventory', 'track_batches',
+    'tax_config', 'tax_rate', 'tax_category', 'track_inventory', 'track_batches',
     'purchase_cost', 'vendor_sale_cost', 'customer_sale_price',
     'minimum_stock_level', 'low_stock_alert_unit', 'opening_stock',
     'status', 'organization', 'category', 'brand', 'created_by',

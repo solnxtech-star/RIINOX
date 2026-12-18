@@ -152,6 +152,13 @@ urlpatterns += [
             namespace="approvals",
         ),
     ),
+    path(
+        "api/",
+        include(
+            "core.applications.business.api.routers",
+            namespace="business",
+        ),
+    ),
     path("api/auth/", include("core.applications.users.api.jwt")),
     # No /api/auth-token/: DRF's never-expiring tokens would bypass sign-in sessions
     # (idle sign-out, logout everywhere, revocation on password change). Log in with

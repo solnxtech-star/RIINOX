@@ -182,6 +182,11 @@ class SaleCreateSerializer(serializers.ModelSerializer):
         help_text="Approved request (POST approvals/, action invoice.credit_override) that lets this sale "
                   "go past the customer's credit limit. Only for the person who asked; used once.",
     )
+    discount_approval_id = serializers.UUIDField(
+        required=False, allow_null=True, write_only=True,
+        help_text="Approved request (POST approvals/, action invoice.discount) for a discount above the "
+                  "business's cap, or by someone without APPLY_DISCOUNT. Only for the person who asked; used once.",
+    )
 
     class Meta:
         model = Sale
@@ -189,7 +194,7 @@ class SaleCreateSerializer(serializers.ModelSerializer):
             'organization', 'customer', 'warehouse', 'location',
             'sales_rep', 'currency',
             'reference_number', 'due_date', 'billing_address', 'shipping_address',
-            'discount_amount', 'notes', 'items', 'payment', 'payments', 'credit_approval_id'
+            'discount_amount', 'notes', 'items', 'payment', 'payments', 'credit_approval_id', 'discount_approval_id'
         ]
         extra_kwargs = {
             'organization': {'required': False},
@@ -274,7 +279,8 @@ class SaleCreateSerializer(serializers.ModelSerializer):
                     has_discount = True
                     break
 
-            if has_discount:
+            # With an approval the service checks it (business.services.check_discount).
+            if has_discount and not attrs.get("discount_approval_id"):
                 if not has_org_permission(user, org, PermissionCode.APPLY_DISCOUNT):
                     raise serializers.ValidationError(
                         {"discount_amount": "You do not have permission to apply discounts in this organization."}

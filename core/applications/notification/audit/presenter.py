@@ -36,6 +36,7 @@ MODULES: dict[str, tuple[str, str]] = {
     "audit_log": ("system", "System"),
     "approval": ("approvals", "Approvals"),
     "approval_rule": ("settings", "Settings"),
+    "tax_category": ("settings", "Settings"),
 }
 OTHER_MODULE = ("other", "Other")
 
@@ -61,7 +62,7 @@ _NOUNS = {
     "sales_order": "Sale", "sales_return": "Sale return", "purchase_order": "Purchase order",
     "purchase_return": "Purchase return", "purchase_invoice": "Supplier invoice",
     "notification_settings": "Notification settings", "audit_log": "Audit log",
-    "approval": "Approval", "approval_rule": "Approval rule",
+    "approval": "Approval", "approval_rule": "Approval rule", "tax_category": "Tax category",
 }
 _ACTION_LABELS = {
     "auth.login": "Signed in",
@@ -144,11 +145,16 @@ _VERBS = {
     "audit_log.exported": "exported the audit log",
     "approval.requested": "asked for approval:", "approval.approved": "approved", "approval.rejected": "rejected",
     "approval.cancelled": "withdrew", "approval_rule.updated": "changed the approval rule",
+    "organization.business_settings_updated": "changed the business settings",
+    "organization.numbering_updated": "changed the document numbering",
+    "tax_category.created": "added tax category", "tax_category.updated": "updated tax category",
+    "tax_category.deleted": "deleted tax category",
     "purchase_order.sent": "sent to the supplier", "purchase_order.supplier_responded": "recorded the supplier's answer to",
 }
 _NO_SUBJECT = {
     "organization.updated", "notification_settings.updated", "auth.login", "auth.logout",
     "auth.google_signup", "auth.google_linked", "audit_log.exported",
+    "organization.business_settings_updated", "organization.numbering_updated",
 }
 
 

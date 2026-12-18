@@ -91,6 +91,12 @@ def receive_invoice_payment(
     if invoice is None:
         raise InvoiceNotFoundError(detail={"invoice_id": str(data.invoice_id)})
 
+    # Methods the caller's role may take (business settings).
+    from core.applications.business.services import check_payment_methods
+
+    methods = [part.get("method") for part in data.payments] if data.payments else [data.method]
+    check_payment_methods(actor, organization, methods)
+
     if data.payments:
         return _receive_split(organization, actor, invoice, data, audit_context)
 

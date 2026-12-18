@@ -26,6 +26,7 @@ from django.db.models.functions import Greatest
 from django.utils import timezone
 
 from core.applications.approvals import services as approvals
+from core.applications.business.services import get_settings as get_business_settings
 from core.applications.inventory.services import (
     InsufficientStock,
     process_purchase_return_inventory_and_ledger,
@@ -513,6 +514,15 @@ def receive_purchase_order(
             expiry_date=received_item_data.get("expiry_date"),
             cost_price=base_unit_cost,
         )
+        if (
+            item.product.track_batches
+            and (batch is None or batch.expiry_date is None)
+            and get_business_settings(purchase.organization).receiving_requires_expiry
+        ):
+            raise PurchaseReceiveError(
+                f"{item.product.name} is tracked by batch: give the expiry date (business settings require it).",
+                detail={"item_id": raw_item_id, "product_id": str(item.product_id)},
+            )
 
         movement_lines.append(
             {

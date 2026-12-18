@@ -71,6 +71,13 @@ class AuditAction:
     APPROVAL_CANCELLED = "approval.cancelled"
     APPROVAL_RULE_UPDATED = "approval_rule.updated"
 
+    # Business settings
+    BUSINESS_SETTINGS_UPDATED = "organization.business_settings_updated"
+    DOCUMENT_NUMBERING_UPDATED = "organization.numbering_updated"
+    TAX_CATEGORY_CREATED = "tax_category.created"
+    TAX_CATEGORY_UPDATED = "tax_category.updated"
+    TAX_CATEGORY_DELETED = "tax_category.deleted"
+
     # Sales Events
     SALES_ORDER_CREATED = "sales_order.created"
     SALES_ORDER_FULFILLED = "sales_order.fulfilled"

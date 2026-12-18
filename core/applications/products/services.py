@@ -15,6 +15,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from core.applications.inventory.services import StockTarget
 from core.applications.inventory.services import create_opening_stock
+from core.applications.business.services import get_settings as get_business_settings
 from core.applications.products.stock import apply_opening_rows, check_opening_rows
 from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.services import record as audit_record
@@ -224,7 +225,10 @@ def generate_sku(organization: Organization, name: str) -> str:
     e.g. 'CC5-7K2Q9M'. Ambiguous characters (0/O, 1/I/L) are left out so it can be
     read aloud or typed from a label.
     """
-    prefix = _sku_prefix(name)
+    from core.applications.business.services import get_settings
+
+    # The business's own prefix (business settings), else the name's initials.
+    prefix = get_settings(organization).sku_prefix or _sku_prefix(name)
     for _attempt in range(SKU_ATTEMPTS):
         candidate = f"{prefix}-{''.join(secrets.choice(SKU_ALPHABET) for _ in range(6))}"
         if not Product.objects.filter(organization=organization, sku=candidate).exists():
@@ -400,10 +404,14 @@ def create_product(
         auto_sku = False
         sku_value = None
     else:
-        auto_sku = not sku
-        if not auto_sku:
+        business = get_business_settings(organization)
+        auto_sku = not sku and business.auto_generate_sku
+        if sku:
             _assert_sku_free(organization, sku)
-        sku_value = sku or generate_sku(organization, product_fields.get("name", ""))
+        # With automatic SKUs switched off (business settings), a product without one stays without.
+        sku_value = sku or (generate_sku(organization, product_fields.get("name", "")) if auto_sku else None)
+        if "minimum_stock_level" not in product_fields:
+            product_fields["minimum_stock_level"] = business.default_minimum_stock_level
     opening_rows = list(resolved_relations.opening_rows or [])
     if opening_rows and resolved_relations.quantity_in_stock > 0:
         raise ValidationError({"opening_stock_rows": "Send opening_stock_rows or quantity_in_stock, not both."})

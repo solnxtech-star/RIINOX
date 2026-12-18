@@ -120,6 +120,7 @@ LOCAL_APPS = [
     "core.applications.expenses",
     "core.applications.dashboard",
     "core.applications.approvals",
+    "core.applications.business",
 ]
 # https://docs.djangoproject.com/en/dev/ref/settings/#installed-apps
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -480,6 +481,7 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "ProductImportStatusEnum": "core.applications.products.models.ProductImportStatus",
         "ApprovalActionEnum": "core.applications.approvals.models.ApprovalAction",
+        "TaxConfigEnum": "core.helper.enums.TaxConfigChoices",
         "ApprovalAskActionEnum": "core.applications.approvals.models.ASK_FIRST_CHOICES",
         "ApprovalStatusEnum": "core.applications.approvals.models.ApprovalStatus",
         "PurchaseSendChannelEnum": "core.applications.purchase.models.PurchaseSendChannel",

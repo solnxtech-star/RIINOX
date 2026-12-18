@@ -19,6 +19,7 @@ from core.applications.invoice.services.invoices import (
     issue_invoice_for_sale,
     load_active_customer,
 )
+from core.applications.business.services import check_discount, check_payment_methods
 from core.applications.payment.services import (
     Tender,
     parse_payment,
@@ -196,7 +197,8 @@ def _build_lines(
         raise SaleValidationError(msg, detail={"discount": str(discount)})
 
     if discount:
-        if any(line["_manual_discount"] for line in lines):
+        # A typed line discount that lost to the bulk rule isn't applied, so it doesn't block one.
+        if any(line["_manual_discount"] and not line["bulk_discount"] for line in lines):
             msg = "Give the discount on the sale or on its lines, not both."
             raise SaleValidationError(msg, detail={"discount": str(discount)})
         # A sale-wide discount comes off what is left after bulk discounts.
@@ -305,6 +307,7 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
         msg = "Send either `payment` (one method) or `payments` (several methods), not both."
         raise SaleValidationError(msg, detail={"payments": "conflicts with payment"})
     credit_approval_id = data.pop("credit_approval_id", None)
+    discount_approval_id = data.pop("discount_approval_id", None)
 
     # No customer = an anonymous counter sale to the organization's Walk-in Customer.
     if data.get("customer") is None:
@@ -357,6 +360,10 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
         data.pop("discount_amount", 0),
         data.pop("tax_amount", 0),
     )
+    # Discounts given by hand (not automatic bulk ones) are capped by the business settings;
+    # above the cap a cashier needs an approval (business.services.check_discount).
+    given = totals["discount_amount"] - sum((line["bulk_discount"] for line in lines), Decimal(0))
+    check_discount(organization, actor, discount=given, subtotal=totals["subtotal"], approval_id=discount_approval_id)
     if split_data:
         split = parse_split_payment([dict(part) for part in split_data], totals["total"])
         tenders = list(split.tenders)
@@ -367,6 +374,7 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
             [Tender(method=payment_result.method, amount=payment_result.amount, reference=payment_result.reference)]
             if payment_result.amount > 0 else []
         )
+    check_payment_methods(actor, organization, [tender.method for tender in tenders])
     paid_now = payment_result.amount
     if getattr(customer, "is_walk_in", False) and paid_now < totals["total"]:
         # Nobody to chase for the balance: walk-in sales are never on credit, not even

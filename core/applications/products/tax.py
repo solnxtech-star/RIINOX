@@ -6,6 +6,8 @@ One calculator shared by sales and invoices, so a sale and the invoice issued fo
 it can never disagree. Pure functions over Decimals: no queries, no side effects.
 
 Rules
+  * A product in a tax category takes the category's tax_config and rate (an empty
+    category rate means the organization's default).
   * A line's rate: 0 for `exempt` / `non_taxable` products; otherwise the product's
     own `tax_rate` when set, else the organization's `default_tax_rate`.
   * Tax is computed per line on the line's amount *after* discounts, and each
@@ -77,10 +79,18 @@ class TaxResult:
 
 
 def rate_for(product: Any, policy: TaxPolicy) -> Decimal:
-    """The percentage rate that applies to `product` (see module rules)."""
+    """
+    The percentage rate that applies to `product` (see module rules). A product in a
+    tax category (business.TaxCategory) takes the category's scheme instead of its own.
+    """
+    category = getattr(product, "tax_category", None) if getattr(product, "tax_category_id", None) else None
+    if category is not None:
+        product = category  # same attribute names: tax_config, and `rate` below
+        own = category.rate
+    else:
+        own = getattr(product, "tax_rate", None)
     if getattr(product, "tax_config", TaxConfigChoices.TAXABLE) in UNTAXED_CONFIGS:
         return Decimal("0")
-    own = getattr(product, "tax_rate", None)
     rate = Decimal(str(own)) if own is not None else policy.default_rate
     if not Decimal(0) <= rate <= HUNDRED:
         msg = f"Tax rate must be between 0 and 100, got {rate}."

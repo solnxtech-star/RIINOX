@@ -130,6 +130,7 @@ class CartViewSet(OrganizationScopedMixin, viewsets.GenericViewSet):
             due_date=body.get("due_date"),
             scope=self.location_scope,
             credit_approval_id=body.get("credit_approval_id"),
+            discount_approval_id=body.get("discount_approval_id"),
         )
         change_due = getattr(sale, "change_due", None)
         sale = Sale.objects.with_details().get(pk=sale.pk)

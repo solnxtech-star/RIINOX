@@ -121,9 +121,9 @@ class DefaultInvoicePorts:
         product_ids = {line.product_id for line in lines}
         products = {
             str(product.pk): product
-            for product in Product.objects.filter(organization=organization, pk__in=product_ids).only(
-                "pk", "tax_config", "tax_rate"
-            )
+            for product in Product.objects.filter(organization=organization, pk__in=product_ids)
+            .select_related("tax_category")
+            .only("pk", "tax_config", "tax_rate", "tax_category")
         }
         weights = [line.unit_price * line.quantity for line in lines]
         amounts = allocate_amount(Decimal(taxable_amount), weights) if sum(weights) else [Decimal(0)] * len(lines)
@@ -140,17 +140,13 @@ class DefaultInvoicePorts:
     # anyone else asks first (approvals app) and passes the approved request's id,
     # which is used up here, inside the transaction that does the action. ---
     def validate_discount(self, *, actor, organization, subtotal, discount, approval_id=None):
-        """A discount needs APPLY_DISCOUNT, or an approved `invoice.discount` request covering it."""
-        if user_services.has_org_permission(actor, organization, PermissionCode.APPLY_DISCOUNT):
-            return
-        if approval_id:
-            from core.applications.approvals.models import ApprovalAction
-            from core.applications.approvals.services import use_approval
+        """
+        The business's discount policy (business.services.check_discount): APPLY_DISCOUNT and within
+        the business's cap, or APPROVE_REQUESTS, or an approved `invoice.discount` request covering it.
+        """
+        from core.applications.business.services import check_discount
 
-            use_approval(organization, approval_id, action=ApprovalAction.DISCOUNT, actor=actor, amount=discount)
-            return
-        msg = "You do not have permission to apply discounts. Ask a manager to approve it first."
-        raise PermissionDenied(msg)
+        check_discount(organization, actor, discount=discount, subtotal=subtotal, approval_id=approval_id)
 
     def require_approval(self, *, actor, organization, action, resource, approval_id):
         """

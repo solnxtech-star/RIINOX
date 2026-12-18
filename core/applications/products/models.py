@@ -235,6 +235,14 @@ class Product(TimeBasedModel):
             "Leave empty to use the organization's default_tax_rate."
         ),
     )
+    tax_category = auto_prefetch.ForeignKey(
+        "business.TaxCategory",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="products",
+        help_text=_("Shared tax scheme. When set, it wins over tax_config and tax_rate."),
+    )
     track_inventory = models.BooleanField(
         default=True,
         help_text=_("Whether to enforce inventory ledger tracking for this product."),

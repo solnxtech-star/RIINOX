@@ -49,6 +49,7 @@ from django.db.models.functions import Coalesce
 from django.db.models.functions import TruncDate
 from django.db.models.functions import TruncHour
 
+from core.applications.business.services import expiry_warning_days
 from core.applications.expenses.models import Expense
 from core.applications.inventory.models import Inventory
 from core.applications.inventory.models import InventoryLedgerEntry
@@ -477,7 +478,7 @@ def alerts(ctx: DashboardContext) -> dict:
         expiring = (
             batches.filter(
                 batch__expiry_date__gte=ctx.today,
-                batch__expiry_date__lte=ctx.today + timedelta(days=EXPIRY_WARNING_DAYS),
+                batch__expiry_date__lte=ctx.today + timedelta(days=expiry_warning_days(ctx.organization)),
             ).values("product").distinct().count()
         )
         if expired:
@@ -489,7 +490,7 @@ def alerts(ctx: DashboardContext) -> dict:
         if expiring:
             items.append(_alert(
                 "expiry_warning", "warning", "Expiry Warning",
-                f"{expiring} product{'s are' if expiring != 1 else ' is'} expiring within {EXPIRY_WARNING_DAYS} days",
+                f"{expiring} product{'s are' if expiring != 1 else ' is'} expiring within {expiry_warning_days(ctx.organization)} days",
                 expiring, None,
             ))
 
