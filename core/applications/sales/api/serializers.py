@@ -177,6 +177,11 @@ class SaleCreateSerializer(serializers.ModelSerializer):
         help_text="Split payment: 2 to 5 parts with different methods, e.g. part cash and part transfer. "
                   "Every part needs an amount. Use instead of `payment`, not with it.",
     )
+    credit_approval_id = serializers.UUIDField(
+        required=False, allow_null=True, write_only=True,
+        help_text="Approved request (POST approvals/, action invoice.credit_override) that lets this sale "
+                  "go past the customer's credit limit. Only for the person who asked; used once.",
+    )
 
     class Meta:
         model = Sale
@@ -184,7 +189,7 @@ class SaleCreateSerializer(serializers.ModelSerializer):
             'organization', 'customer', 'warehouse', 'location',
             'sales_rep', 'currency',
             'reference_number', 'due_date', 'billing_address', 'shipping_address',
-            'discount_amount', 'notes', 'items', 'payment', 'payments'
+            'discount_amount', 'notes', 'items', 'payment', 'payments', 'credit_approval_id'
         ]
         extra_kwargs = {
             'organization': {'required': False},

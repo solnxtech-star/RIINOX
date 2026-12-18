@@ -33,6 +33,11 @@ class PurchasePermission(BaseTenantPermission):
         "purchase_invoice": PermissionCode.CREATE_PURCHASE,
         "payments": PermissionCode.CREATE_PURCHASE,
         "returns": PermissionCode.CREATE_PURCHASE,
+        # Approval and dispatch (deciding is in the approvals app).
+        "submit_for_approval": PermissionCode.CREATE_PURCHASE,
+        "send": PermissionCode.CREATE_PURCHASE,
+        "supplier_response": PermissionCode.CREATE_PURCHASE,
+        "pdf": PermissionCode.VIEW_PURCHASES,
         # Corrections to money records.
         "reverse_payment": PermissionCode.REVERSE_PAYMENT,
         "void_purchase_invoice": PermissionCode.CANCEL_INVOICE,

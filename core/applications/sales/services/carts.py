@@ -574,6 +574,7 @@ def checkout_cart(
     payments: list[dict[str, Any]] | None = None,
     due_date: Any = None,
     scope: LocationScope | None = None,
+    credit_approval_id: Any = None,
 ) -> tuple[Sale, bool]:
     """
     Turn the cart into a Sale with `create_sale` (stock check and deduction,
@@ -615,6 +616,7 @@ def checkout_cart(
             "due_date": due_date,
             "payment": payment,
             "payments": payments,
+            "credit_approval_id": credit_approval_id,
             "items": [
                 {k: v for k, v in _item_input(item).items() if not (k == "unit_price" and v is None)}
                 for item in items

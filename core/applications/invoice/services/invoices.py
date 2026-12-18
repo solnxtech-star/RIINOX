@@ -591,6 +591,8 @@ def _enforce_credit_limit(
                 "invoice_total": str(invoice_total),
                 "upfront_payment": str(paid_now),
                 "exposure": str(exposure),
+                # Why the credit_approval_id sent couldn't be used (expired, used, wrong customer...).
+                "approval_error": getattr(exc, "message", None) if approval_id else None,
             },
         ) from exc
     return True

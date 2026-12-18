@@ -25,6 +25,7 @@ from django.db.models.functions import Coalesce
 from django.db.models.functions import Greatest
 from django.utils import timezone
 
+from core.applications.approvals import services as approvals
 from core.applications.inventory.services import (
     InsufficientStock,
     process_purchase_return_inventory_and_ledger,
@@ -210,6 +211,9 @@ def create_purchase_order(
         item.clean()
         item.save()
 
+    if purchase.status == PurchaseStatusChoices.ORDERED:
+        approvals.require_purchase_approval(purchase, doing="ordered")
+
     audit_record(
         action=AuditAction.PURCHASE_ORDER_CREATED,
         organization=purchase.organization,
@@ -288,6 +292,11 @@ def update_purchase_order(
             item = PurchaseItem(purchase=purchase, **item_data)
             item.clean()
             item.save()
+
+    # A new total withdraws a pending approval request, or outgrows an approval.
+    approvals.purchase_changed(purchase, actor=actor)
+    if old_status != purchase.status and purchase.status == PurchaseStatusChoices.ORDERED:
+        approvals.require_purchase_approval(purchase, doing="ordered")
 
     audit_action = (
         AuditAction.PURCHASE_ORDER_APPROVED
@@ -391,6 +400,8 @@ def cancel_purchase_order(
         ]
     )
 
+    approvals.purchase_cancelled(purchase, actor=actor)
+
     if hasattr(purchase, "purchase_invoices"):
         for inv in purchase.purchase_invoices.exclude(status=InvoiceStatusChoices.CANCELLED):
             inv.status = InvoiceStatusChoices.CANCELLED
@@ -438,6 +449,9 @@ def receive_purchase_order(
             "Cannot receive goods against a cancelled purchase order.",
             detail={"purchase_id": str(purchase.pk)},
         )
+    if purchase.status == PurchaseStatusChoices.DRAFT:
+        # Goods arriving against an unsent draft would skip its approval.
+        approvals.require_purchase_approval(purchase, doing="received")
 
     if not items_received:
         raise PurchaseReceiveError("At least one item must be provided to receive goods.")
@@ -891,7 +905,16 @@ def get_purchase_available_actions(purchase: Purchase) -> list[str]:
     if not has_received:
         actions.extend(["edit", "cancel", "delete"])
 
-    if not all_received:
+    # Approval, then dispatch: separate steps (approvals app, purchase.dispatch).
+    approved = approvals.purchase_approval_satisfied(purchase)
+    if purchase.status == PurchaseStatusChoices.DRAFT and not approved and purchase.approval_status != "pending":
+        actions.append("submit_for_approval")
+    if purchase.status in (PurchaseStatusChoices.DRAFT, PurchaseStatusChoices.ORDERED) and approved:
+        actions.append("send_to_supplier")
+    if purchase.sent_at is not None:
+        actions.append("record_supplier_response")
+
+    if not all_received and (purchase.status != PurchaseStatusChoices.DRAFT or approved):
         actions.append("receive_goods")
 
     actions.append("record_purchase_invoice")

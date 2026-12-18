@@ -119,6 +119,7 @@ LOCAL_APPS = [
     "core.applications.customers",
     "core.applications.expenses",
     "core.applications.dashboard",
+    "core.applications.approvals",
 ]
 # https://docs.djangoproject.com/en/dev/ref/settings/#installed-apps
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -478,6 +479,12 @@ SPECTACULAR_SETTINGS = {
     "SCHEMA_PATH_PREFIX": "/api/",
     "ENUM_NAME_OVERRIDES": {
         "ProductImportStatusEnum": "core.applications.products.models.ProductImportStatus",
+        "ApprovalActionEnum": "core.applications.approvals.models.ApprovalAction",
+        "ApprovalAskActionEnum": "core.applications.approvals.models.ASK_FIRST_CHOICES",
+        "ApprovalStatusEnum": "core.applications.approvals.models.ApprovalStatus",
+        "PurchaseSendChannelEnum": "core.applications.purchase.models.PurchaseSendChannel",
+        "SupplierResponseEnum": "core.applications.purchase.models.SupplierResponse",
+        "PurchaseApprovalStatusEnum": "core.applications.purchase.models.PurchaseApprovalStatus",
     },
     "COMPONENT_SPLIT_REQUEST": True,
     "SWAGGER_UI_SETTINGS": {

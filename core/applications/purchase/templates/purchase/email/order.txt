@@ -1,0 +1,16 @@
+{% autoescape off %}Hello {{ supplier_name }},
+
+Please find attached purchase order {{ purchase_number }} from {{ organization_name }}. Kindly confirm that you can supply it.
+
+Order total: {{ total }}
+Deliver to: {{ branch_name }}{% if delivery_date %}
+Deliver by: {{ delivery_date|date:"j M Y" }}{% endif %}
+{% if message %}
+{{ message }}
+{% endif %}
+Thank you.
+{{ organization_name }}{% if organization_phone %}
+{{ organization_phone }}{% endif %}{% if organization_email %}
+{{ organization_email }}{% endif %}
+{% if footer_text %}
+{{ footer_text }}{% endif %}{% endautoescape %}

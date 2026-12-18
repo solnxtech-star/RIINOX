@@ -8,6 +8,10 @@ from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+
+from core.applications.approvals import services as approvals
 
 from core.applications.inventory.services import get_purchase_stock_activity
 from core.applications.invoice.models import PurchaseInvoice
@@ -22,6 +26,9 @@ from core.applications.purchase.api.schemas import purchase_schema
 from core.applications.purchase.api.serializers import (
     PurchaseCancelSerializer,
     PurchaseCreateSerializer,
+    PurchaseSendSerializer,
+    PurchaseSubmitSerializer,
+    SupplierResponseSerializer,
     PurchaseInvoiceCreateSerializer,
     PurchaseInvoiceSerializer,
     PurchasePaymentCreateSerializer,
@@ -34,7 +41,9 @@ from core.applications.purchase.api.serializers import (
     PurchaseSummarySerializer,
     PurchaseUpdateSerializer,
 )
+from core.applications.purchase.dispatch import record_supplier_response, send_purchase_order
 from core.applications.purchase.filters import PurchaseFilterSet
+from core.applications.purchase.pdf import build_purchase_pdf, purchase_pdf_filename
 from core.applications.purchase.models import Purchase, PurchaseReturn
 from core.applications.purchase.services import (
     PurchaseInvoiceInput,
@@ -226,6 +235,106 @@ class PurchaseViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         )
         output = PurchaseSerializer(cancelled, context=self.get_serializer_context())
         return Response(output.data, status=status.HTTP_200_OK)
+
+    # ------------------------------------------------------------------ #
+    # Approval and dispatch (separate steps)
+    # ------------------------------------------------------------------ #
+    def _fresh(self, purchase):
+        fresh = Purchase.objects.with_details().get(pk=purchase.pk)
+        return Response(PurchaseSerializer(fresh, context=self.get_serializer_context()).data)
+
+    @extend_schema(
+        tags=["Purchases"],
+        summary="Send a purchase order for approval",
+        description=(
+            "For a draft whose total is at or above the business's approval threshold "
+            "(GET approval-rules/). Creates a pending request (GET approvals/?purchase=<id>); the PO's "
+            "`approval_status` becomes `pending`. Deciders approve or reject it with POST approvals/{id}/approve/ "
+            "or .../reject/. Editing the order's total withdraws a pending request.\n\n"
+            "Errors: `400 APPROVAL_NOT_REQUIRED` (under the threshold, already approved, or not a draft), "
+            "`409 APPROVAL_ALREADY_PENDING`.\n\n**Permission:** `CREATE_PURCHASE`, and the PO's branch."
+        ),
+        request=PurchaseSubmitSerializer,
+        responses={200: PurchaseSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="submit-for-approval")
+    def submit_for_approval(self, request, *args, **kwargs):
+        purchase = self.get_object()
+        body = PurchaseSubmitSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        approvals.submit_purchase(
+            purchase, actor=request.user, note=body.validated_data.get("note", ""),
+            audit_context=AuditContext.from_request(request),
+        )
+        return self._fresh(purchase)
+
+    @extend_schema(
+        tags=["Purchases"],
+        summary="Send the purchase order to the supplier",
+        description=(
+            "Separate from approval: if this fails, the approval stands and the PO stays unsent.\n\n"
+            "* `via: email`: emails the PO as a PDF to the supplier's email (or `to`). Replies go to the business. "
+            "`400 NO_RECIPIENT_EMAIL` if there is no address; `502 EMAIL_NOT_SENT` if it didn't go; "
+            "`429` after 10 sends of one PO in a day.\n"
+            "* `via: whatsapp | phone | in_person | other`: staff sent it themselves; this records when and how.\n\n"
+            "A draft becomes `ordered` (order date today if empty). An ordered PO can be sent again (clears the "
+            "previous supplier answer). Sets `sent_at`, `sent_via`, `sent_to`, `sent_by_name`.\n\n"
+            "`409 PURCHASE_APPROVAL_REQUIRED` if the PO needs approval and isn't approved for its current total.\n\n"
+            "**Permission:** `CREATE_PURCHASE`, and the PO's branch."
+        ),
+        request=PurchaseSendSerializer,
+        responses={200: PurchaseSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="send")
+    def send(self, request, *args, **kwargs):
+        purchase = self.get_object()
+        body = PurchaseSendSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        data = body.validated_data
+        send_purchase_order(
+            purchase, actor=request.user, via=data["via"], to=data.get("to") or None,
+            message=data.get("message", ""), audit_context=AuditContext.from_request(request),
+        )
+        return self._fresh(purchase)
+
+    @extend_schema(
+        tags=["Purchases"],
+        summary="Record the supplier's answer",
+        description=(
+            "After the PO was sent: `accepted`, `declined` or `changes_requested` (with a `note` saying what). "
+            "Recorded by staff; a declined order isn't cancelled automatically. Audited.\n\n"
+            "**Permission:** `CREATE_PURCHASE`, and the PO's branch."
+        ),
+        request=SupplierResponseSerializer,
+        responses={200: PurchaseSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="supplier-response")
+    def supplier_response(self, request, *args, **kwargs):
+        purchase = self.get_object()
+        body = SupplierResponseSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        record_supplier_response(
+            purchase, actor=request.user, response=body.validated_data["response"],
+            note=body.validated_data.get("note", ""), audit_context=AuditContext.from_request(request),
+        )
+        return self._fresh(purchase)
+
+    @extend_schema(
+        tags=["Purchases"],
+        summary="Purchase order PDF",
+        description="The PO as the supplier sees it. `?download=1` to download instead of opening inline.\n\n"
+                    "**Permission:** `VIEW_PURCHASES`, and the PO's branch.",
+        parameters=[OpenApiParameter("download", OpenApiTypes.BOOL)],
+        responses={(200, "application/pdf"): OpenApiTypes.BINARY},
+    )
+    @action(detail=True, methods=["get"], url_path="pdf")
+    def pdf(self, request, *args, **kwargs):
+        purchase = self.get_object()
+        content = build_purchase_pdf(purchase)
+        disposition = "attachment" if request.query_params.get("download") in ("1", "true") else "inline"
+        response = HttpResponse(content, content_type="application/pdf")
+        response["Content-Disposition"] = f'{disposition}; filename="{purchase_pdf_filename(purchase)}"'
+        return response
 
     @action(detail=True, methods=["post"], url_path="receive")
     def receive(self, request, *args, **kwargs):

@@ -35,7 +35,10 @@ class PurchaseQuerySet(auto_prefetch.QuerySet):
             "ordered_by",
             "received_by",
             "cancelled_by",
+            "sent_by",
         ).prefetch_related(
+            "approval_requests__requested_by",
+            "approval_requests__decided_by",
             "items__product",
             "items__variant",
             "items__unit",

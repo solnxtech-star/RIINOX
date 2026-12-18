@@ -61,6 +61,15 @@ class AuditAction:
     PURCHASE_RETURN_CREATED = "purchase_return.created"
     PURCHASE_INVOICE_RECORDED = "purchase_invoice.recorded"
     PURCHASE_INVOICE_VOIDED = "purchase_invoice.voided"
+    PURCHASE_ORDER_SENT = "purchase_order.sent"
+    PURCHASE_ORDER_SUPPLIER_RESPONDED = "purchase_order.supplier_responded"
+
+    # Approval Events
+    APPROVAL_REQUESTED = "approval.requested"
+    APPROVAL_APPROVED = "approval.approved"
+    APPROVAL_REJECTED = "approval.rejected"
+    APPROVAL_CANCELLED = "approval.cancelled"
+    APPROVAL_RULE_UPDATED = "approval_rule.updated"
 
     # Sales Events
     SALES_ORDER_CREATED = "sales_order.created"

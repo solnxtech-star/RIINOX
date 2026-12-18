@@ -34,6 +34,8 @@ MODULES: dict[str, tuple[str, str]] = {
     "notification_settings": ("settings", "Settings"),
     "auth": ("security", "Sign-ins and security"),
     "audit_log": ("system", "System"),
+    "approval": ("approvals", "Approvals"),
+    "approval_rule": ("settings", "Settings"),
 }
 OTHER_MODULE = ("other", "Other")
 
@@ -59,6 +61,7 @@ _NOUNS = {
     "sales_order": "Sale", "sales_return": "Sale return", "purchase_order": "Purchase order",
     "purchase_return": "Purchase return", "purchase_invoice": "Supplier invoice",
     "notification_settings": "Notification settings", "audit_log": "Audit log",
+    "approval": "Approval", "approval_rule": "Approval rule",
 }
 _ACTION_LABELS = {
     "auth.login": "Signed in",
@@ -139,6 +142,9 @@ _VERBS = {
     "auth.login": "signed in", "auth.logout": "signed out",
     "auth.google_signup": "signed up with Google", "auth.google_linked": "linked a Google account",
     "audit_log.exported": "exported the audit log",
+    "approval.requested": "asked for approval:", "approval.approved": "approved", "approval.rejected": "rejected",
+    "approval.cancelled": "withdrew", "approval_rule.updated": "changed the approval rule",
+    "purchase_order.sent": "sent to the supplier", "purchase_order.supplier_responded": "recorded the supplier's answer to",
 }
 _NO_SUBJECT = {
     "organization.updated", "notification_settings.updated", "auth.login", "auth.logout",

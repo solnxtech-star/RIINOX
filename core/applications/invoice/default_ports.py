@@ -136,29 +136,43 @@ class DefaultInvoicePorts:
             raise InvoiceValidationError(str(exc), detail={"tax": "invalid_rate"}) from exc
         return result.tax
 
-    # --- Phase 2 approval rules (PRD §30, §56). The approval engine (pending /
-    # approved / rejected requests) is Phase 3; these rules plug into the same
-    # ports, so nothing that calls them changes when it lands. ---
+    # --- Approval rules (PRD §30, §56). Someone who holds the permission goes ahead;
+    # anyone else asks first (approvals app) and passes the approved request's id,
+    # which is used up here, inside the transaction that does the action. ---
     def validate_discount(self, *, actor, organization, subtotal, discount, approval_id=None):
-        """Phase 2: a discount needs APPLY_DISCOUNT. (Phase 3: a "large discount" threshold.)"""
-        if not user_services.has_org_permission(actor, organization, PermissionCode.APPLY_DISCOUNT):
-            msg = "You do not have permission to apply discounts."
-            raise PermissionDenied(msg)
+        """A discount needs APPLY_DISCOUNT, or an approved `invoice.discount` request covering it."""
+        if user_services.has_org_permission(actor, organization, PermissionCode.APPLY_DISCOUNT):
+            return
+        if approval_id:
+            from core.applications.approvals.models import ApprovalAction
+            from core.applications.approvals.services import use_approval
+
+            use_approval(organization, approval_id, action=ApprovalAction.DISCOUNT, actor=actor, amount=discount)
+            return
+        msg = "You do not have permission to apply discounts. Ask a manager to approve it first."
+        raise PermissionDenied(msg)
 
     def require_approval(self, *, actor, organization, action, resource, approval_id):
         """
-        Phase 2 rules:
           * invoice.void: allowed; the endpoint already requires the void permission,
             and the void is audited with its reason.
-          * invoice.credit_override (a sale beyond the customer's credit limit):
-            only members holding APPROVE_REQUESTS may push it through.
+          * invoice.credit_override (a sale beyond the customer's credit limit): members
+            holding APPROVE_REQUESTS go ahead; others need an approved request for this
+            customer covering the invoice total (`credit_approval_id`).
           * anything else: refused, so an unknown action can never slip past.
-        An `approval_id` can't be honoured until the approval engine exists.
         """
         if action == APPROVAL_INVOICE_VOID:
             return
-        if action == APPROVAL_CREDIT_OVERRIDE and user_services.has_org_permission(
-            actor, organization, PermissionCode.APPROVE_REQUESTS
-        ):
-            return
+        if action == APPROVAL_CREDIT_OVERRIDE:
+            if user_services.has_org_permission(actor, organization, PermissionCode.APPROVE_REQUESTS):
+                return
+            if approval_id:
+                from core.applications.approvals.models import ApprovalAction
+                from core.applications.approvals.services import use_approval
+
+                use_approval(
+                    organization, approval_id, action=ApprovalAction.CREDIT_OVERRIDE, actor=actor,
+                    amount=resource.total, customer=getattr(resource, "customer", None),
+                )
+                return
         raise ApprovalRequiredError(detail={"action": action})

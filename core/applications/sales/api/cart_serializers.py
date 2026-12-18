@@ -97,6 +97,10 @@ class CartCheckoutSerializer(_StrictMixin, serializers.Serializer):
                   "Every part needs an amount. Use instead of `payment`, not with it.",
     )
     due_date = serializers.DateField(required=False, allow_null=True, help_text="For credit sales.")
+    credit_approval_id = serializers.UUIDField(
+        required=False, allow_null=True,
+        help_text="Approved credit-limit request (POST approvals/). Only for the person who asked; used once.",
+    )
 
 
 # --------------------------------------------------------------------------- #
