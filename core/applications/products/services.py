@@ -15,6 +15,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from core.applications.inventory.services import StockTarget
 from core.applications.inventory.services import create_opening_stock
+from core.applications.products.stock import apply_opening_rows, check_opening_rows
 from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.services import record as audit_record
 from core.applications.products.models import NO_STOCK_CODE_TYPES
@@ -73,6 +74,9 @@ class ProductRelationsInput:
     bulk_discounts: list[dict[str, Any]] | None = None
     unit_conversions: list[dict[str, Any]] | None = None
     variants: list[dict[str, Any]] | None = None
+    # Opening stock per branch / variant / batch / storage area (products.stock.OpeningRow).
+    # Instead of quantity_in_stock + warehouse, not with them.
+    opening_rows: list[Any] | None = None
 
 
 def _validate_relation_cost_permissions(
@@ -361,6 +365,7 @@ def create_product(
         bulk_discounts=product_fields.pop("bulk_discounts", None),
         unit_conversions=product_fields.pop("unit_conversions", None),
         variants=product_fields.pop("variants", None),
+        opening_rows=product_fields.pop("opening_rows", None),
     )
 
     _validate_product_permissions(
@@ -399,8 +404,22 @@ def create_product(
         if not auto_sku:
             _assert_sku_free(organization, sku)
         sku_value = sku or generate_sku(organization, product_fields.get("name", ""))
-    # `opening_stock` records what the product started with; it always matches the ledger entry below.
-    product_fields["opening_stock"] = resolved_relations.quantity_in_stock
+    opening_rows = list(resolved_relations.opening_rows or [])
+    if opening_rows and resolved_relations.quantity_in_stock > 0:
+        raise ValidationError({"opening_stock_rows": "Send opening_stock_rows or quantity_in_stock, not both."})
+    variant_skus = {v.get("sku") for v in resolved_relations.variants or [] if v.get("sku")}
+    rows_total = check_opening_rows(
+        opening_rows,
+        track_inventory=product_fields.get("track_inventory", True) and product_type not in NO_STOCK_CODE_TYPES,
+        track_batches=bool(product_fields.get("track_batches", False)),
+        variant_skus=variant_skus or None,
+    )
+    for row in opening_rows:
+        if getattr(row.warehouse, "organization_id", None) != organization.id:
+            raise ValidationError({"opening_stock_rows": "A branch belongs to a different organization."})
+
+    # `opening_stock` records what the product started with; it always matches the ledger entries below.
+    product_fields["opening_stock"] = rows_total or resolved_relations.quantity_in_stock
 
     product = Product(
         organization=organization,
@@ -421,6 +440,8 @@ def create_product(
             quantity=resolved_relations.quantity_in_stock,
             user=created_by,
         )
+    if opening_rows:
+        apply_opening_rows(product, opening_rows, user=created_by)
 
     consume_usage(organization, UsageMetric.PRODUCTS)
     return product

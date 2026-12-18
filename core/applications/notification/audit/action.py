@@ -37,6 +37,8 @@ class AuditAction:
 
     # Product Events
     PRODUCT_CREATED = "product.created"
+    PRODUCT_BATCH_CORRECTED = "product.batch_corrected"
+    INVENTORY_STOCK_PLACED = "inventory.stock_placed"
     PRODUCT_UPDATED = "product.updated"
     PRODUCT_ARCHIVED = "product.archived"
     PRODUCT_RESTORED = "product.restored"

@@ -24,10 +24,11 @@ from core.applications.products.services import (
     create_product,
     update_product,
 )
+from core.applications.products.stock import OpeningRow
 from core.applications.products.units import check_unit_choice
 from core.applications.users.services import has_org_permission
 from core.applications.vendors.models import Vendor
-from core.applications.warehouse.models import Warehouse
+from core.applications.warehouse.models import StockLocation, Warehouse
 from core.helper.enums import PermissionCode
 
 
@@ -504,8 +505,95 @@ class ProductSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, Produc
         return data
 
 
+class OpeningStockRowSerializer(serializers.Serializer):
+    """One opening stock row: a branch and quantity, optionally for a variant, batch and storage area."""
+
+    warehouse_id = serializers.PrimaryKeyRelatedField(
+        queryset=Warehouse.objects.all(), help_text="The branch holding this stock.",
+    )
+    quantity = serializers.IntegerField(min_value=1)
+    variant_sku = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=100,
+        help_text="SKU of one of the `variants` sent in the same request. Required when the product has variants.",
+    )
+    batch_number = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=100,
+        help_text="The batch: one from `batches` in the same request, or a new one created here. "
+                  "Required when track_batches is true.",
+    )
+    expiry_date = serializers.DateField(required=False, allow_null=True, help_text="For a new batch.")
+    location_id = serializers.PrimaryKeyRelatedField(
+        queryset=StockLocation.objects.all(), required=False, allow_null=True,
+        help_text="Storage area (shelf/bin) in that branch.",
+    )
+
+
+class _StockRefSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True)
+    name = serializers.CharField(read_only=True)
+
+
+class _StockBatchSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True)
+    batch_number = serializers.CharField(read_only=True)
+    expiry_date = serializers.DateField(read_only=True, allow_null=True)
+
+
+class _StockVariantSerializer(serializers.Serializer):
+    id = serializers.CharField(read_only=True)
+    name = serializers.CharField(read_only=True)
+    sku = serializers.CharField(read_only=True, allow_null=True)
+
+
+class StockRowSerializer(serializers.Serializer):
+    """Stock held for one product at one branch, for one variant and batch, in one storage area."""
+
+    inventory_id = serializers.CharField(source="pk", read_only=True)
+    branch = _StockRefSerializer(source="warehouse", read_only=True)
+    variant = _StockVariantSerializer(read_only=True, allow_null=True)
+    batch = _StockBatchSerializer(read_only=True, allow_null=True)
+    location = _StockRefSerializer(read_only=True, allow_null=True, help_text="Storage area, or null when not placed.")
+    quantity = serializers.IntegerField(read_only=True)
+
+
+class ProductStockSerializer(serializers.Serializer):
+    """Response of GET products/{id}/stock/."""
+
+    product_id = serializers.CharField(read_only=True)
+    total = serializers.IntegerField(read_only=True, help_text="Sum of the rows returned.")
+    rows = StockRowSerializer(many=True, read_only=True)
+
+
+class StockPlaceSerializer(serializers.Serializer):
+    inventory_id = serializers.UUIDField(help_text="`inventory_id` of a row from GET products/{id}/stock/.")
+    location_id = serializers.PrimaryKeyRelatedField(
+        queryset=StockLocation.objects.select_related("warehouse"), allow_null=True,
+        help_text="Storage area in the row's branch, or null to take the stock out of its storage area.",
+    )
+
+
+class BatchCorrectionSerializer(serializers.Serializer):
+    batch_number = serializers.CharField(required=False, max_length=100)
+    expiry_date = serializers.DateField(required=False, allow_null=True)
+
+    def validate(self, attrs):
+        unknown = sorted(set(self.initial_data) - set(self.fields))
+        if unknown:
+            raise serializers.ValidationError(
+                {key: ["Only batch_number and expiry_date can be corrected."] for key in unknown})
+        if not attrs:
+            raise serializers.ValidationError("Send batch_number and/or expiry_date.")
+        return attrs
+
+
 class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, ProductSupplierAndArchiveFieldsMixin,
                               serializers.ModelSerializer):
+    opening_stock_rows = OpeningStockRowSerializer(
+        many=True, write_only=True, required=False,
+        help_text="Opening stock per branch, variant, batch and storage area (create only). Use instead of "
+                  "quantity_in_stock + warehouse_id. The saved rows come back in `stock_rows`.",
+    )
+    stock_rows = serializers.SerializerMethodField(help_text="The product's stock, row by row (see GET .../stock/).")
     supplier_ids = serializers.PrimaryKeyRelatedField(
         queryset=Vendor.objects.all(),
         many=True,
@@ -539,7 +627,8 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
             'minimum_stock_level', 'low_stock_alert_unit', 'opening_stock',
             'status', 'organization', 'category', 'brand', 'created_by',
             'quantity_in_stock', 'warehouse_id', 'batches', 'bulk_discounts', 'unit_conversions', 'variants',
-            'images', 'primary_image_url', 'supplier_ids', *SUPPLIER_AND_ARCHIVE_FIELDS,
+            'images', 'primary_image_url', 'supplier_ids', 'opening_stock_rows', 'stock_rows',
+            *SUPPLIER_AND_ARCHIVE_FIELDS,
         ]
         # opening_stock is filled from quantity_in_stock; visible is an internal flag.
         read_only_fields = ['id', 'visible', 'opening_stock', 'status', 'organization', 'created_by',
@@ -615,6 +704,11 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
                 raise serializers.ValidationError(
                     {'warehouse_id': 'Selected warehouse belongs to a different organization.'}
                 )
+            for row in attrs.get('opening_stock_rows') or []:
+                if row['warehouse_id'].organization_id != org.id:
+                    raise serializers.ValidationError(
+                        {'opening_stock_rows': 'A branch belongs to a different organization.'}
+                    )
 
         # Enforce non-negative price/cost amounts
         for price_field in ('customer_sale_price', 'purchase_cost', 'vendor_sale_cost'):
@@ -660,9 +754,26 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
                     )
         return attrs
 
+    @extend_schema_field(StockRowSerializer(many=True))
+    def get_stock_rows(self, obj):
+        from core.applications.products.stock import stock_rows
+
+        if not obj.pk:
+            return []
+        return StockRowSerializer(stock_rows(obj), many=True).data
+
     def create(self, validated_data):
         quantity_in_stock = validated_data.pop('quantity_in_stock', 0)
         warehouse = validated_data.pop('warehouse_id', None)
+        opening_rows = [
+            OpeningRow(
+                warehouse=row['warehouse_id'], quantity=row['quantity'],
+                variant_sku=(row.get('variant_sku') or '').strip(),
+                batch_number=(row.get('batch_number') or '').strip(),
+                expiry_date=row.get('expiry_date'), location=row.get('location_id'),
+            )
+            for row in validated_data.pop('opening_stock_rows', None) or []
+        ]
         batches_data = validated_data.pop('batches', [])
         discounts_data = validated_data.pop('bulk_discounts', [])
         units_data = validated_data.pop('unit_conversions', [])
@@ -683,6 +794,7 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
             bulk_discounts=discounts_data,
             unit_conversions=units_data,
             variants=variants_data,
+            opening_rows=opening_rows,
             **validated_data,
         )
 
@@ -690,6 +802,7 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
         # Discard opening stock fields as they are only relevant on creation
         validated_data.pop('quantity_in_stock', None)
         validated_data.pop('warehouse_id', None)
+        validated_data.pop('opening_stock_rows', None)
 
         batches_data = validated_data.pop('batches', None)
         discounts_data = validated_data.pop('bulk_discounts', None)
