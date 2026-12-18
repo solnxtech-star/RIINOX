@@ -91,6 +91,11 @@ class CartCheckoutSerializer(_StrictMixin, serializers.Serializer):
     payment = CartPaymentSerializer(
         required=False, allow_null=True, help_text="Money taken now. Leave out to sell on credit."
     )
+    payments = CartPaymentSerializer(
+        many=True, required=False,
+        help_text="Split payment: 2 to 5 parts with different methods, e.g. part cash and part transfer. "
+                  "Every part needs an amount. Use instead of `payment`, not with it.",
+    )
     due_date = serializers.DateField(required=False, allow_null=True, help_text="For credit sales.")
 
 

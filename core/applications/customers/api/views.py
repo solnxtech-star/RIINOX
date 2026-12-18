@@ -108,7 +108,7 @@ class CustomerViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         sales_qs = (
             self.scope_to_locations(customer.sales.all(), field="warehouse")
             .select_related("customer", "warehouse", "location", "sales_rep")
-            .prefetch_related("items", "invoices")
+            .prefetch_related("items", "invoices", "invoices__payments__payment")
             .order_by("-created_at", "-pk")
         )
         # Always the paginated envelope (same as GET /sales/), even when empty.

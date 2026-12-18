@@ -659,6 +659,9 @@ CELERY_BEAT_SCHEDULE = {
     "notifications-expiring-batches": {"task": "notifications.scan_expiring_batches", "schedule": 6 * 60 * 60},
     "notifications-overdue-invoices": {"task": "notifications.scan_overdue_invoices", "schedule": 6 * 60 * 60},
     "sales-expire-idle-carts": {"task": "sales.expire_idle_carts", "schedule": 6 * 60 * 60},
+    # Automatic payment reminders (only organisations that switched them on). Each invoice is
+    # reminded at most once per its organisation's interval, so the 6-hour cadence is safe.
+    "invoices-automatic-reminders": {"task": "invoices.send_automatic_reminders", "schedule": 6 * 60 * 60},
     "retention-read-notifications": {"task": "notifications.purge_read_notifications", "schedule": 24 * 60 * 60},
     "retention-audit-logs": {"task": "notifications.purge_expired_audit_logs", "schedule": 24 * 60 * 60},
     # Search by photo: index any product photo whose upload job failed for good.

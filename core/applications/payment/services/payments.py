@@ -146,6 +146,100 @@ def parse_payment(payment: dict[str, Any] | None, total: Decimal) -> PaymentPars
     return PaymentParseResult(paid_now, str(method.value), payment.get("reference") or None, change_due)
 
 
+# --------------------------------------------------------------------------- #
+# Split payments: one payment made with several methods at once
+# --------------------------------------------------------------------------- #
+MAX_TENDERS: Final = 5
+
+
+@dataclass(frozen=True, slots=True)
+class Tender:
+    """One part of a split payment, as it will be recorded (cash already net of change)."""
+
+    method: str
+    amount: Decimal
+    reference: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SplitPaymentResult:
+    tenders: tuple[Tender, ...]
+    amount: Decimal  # total recorded (tendered minus change)
+    change_due: Decimal
+
+
+def _tender_method(raw: Any, index: int) -> str:
+    if isinstance(raw, PaymentMethod):
+        return str(raw.value)
+    try:
+        return str(PaymentMethod(str(raw).lower() if raw is not None else "").value)
+    except ValueError as exc:
+        msg = "A valid payment method is required for every part of a split payment."
+        raise PaymentValidationError(msg, detail={f"payments[{index}].method": str(raw)}) from exc
+
+
+def parse_split_payment(parts: list[dict[str, Any]], balance: Decimal) -> SplitPaymentResult:
+    """
+    Validate a payment made with several methods at once, e.g. NGN 10,000 cash and
+    NGN 20,000 transfer for a NGN 30,000 sale.
+
+    Rules:
+    - 2 to 5 parts, each with a method and an amount above zero. A single method uses
+      the ordinary `payment` / `method` fields instead.
+    - The non-cash parts together may not exceed `balance` (only cash gives change).
+    - Tendered above `balance`: the extra comes off the cash parts and is `change_due`.
+    - Tendered below `balance` is a part payment, as with a single method.
+    """
+    if not isinstance(parts, (list, tuple)) or not 2 <= len(parts) <= MAX_TENDERS:
+        msg = f"A split payment has between 2 and {MAX_TENDERS} parts. Use a single payment for one method."
+        raise PaymentValidationError(msg, detail={"payments": len(parts) if isinstance(parts, (list, tuple)) else 0})
+
+    parsed: list[Tender] = []
+    for index, part in enumerate(parts):
+        method = _tender_method(part.get("method"), index)
+        raw_amount = part.get("amount")
+        if raw_amount is None or raw_amount == "":
+            msg = "Every part of a split payment needs an amount."
+            raise PaymentValidationError(msg, detail={f"payments[{index}].amount": ""})
+        amount = _money(raw_amount, field="payment amount")
+        if amount <= Decimal("0.00"):
+            msg = "Every part of a split payment must be greater than zero."
+            raise PaymentValidationError(msg, detail={f"payments[{index}].amount": str(amount)})
+        parsed.append(Tender(method=method, amount=amount, reference=(str(part.get("reference") or "").strip() or None)))
+
+    references = [t.reference for t in parsed if t.reference]
+    if len(references) != len(set(references)):
+        msg = "Each part of a split payment needs its own reference."
+        raise PaymentValidationError(msg, detail={"payments": "duplicate reference"})
+
+    non_cash = sum((t.amount for t in parsed if t.method != PaymentMethod.CASH), Decimal("0.00"))
+    if non_cash > balance:
+        msg = f"Only cash can be more than what is owed. The non-cash parts ({non_cash}) exceed {balance}."
+        raise PaymentExceedsBalanceError(msg, detail={"non_cash": str(non_cash), "balance_due": str(balance)})
+
+    tendered = sum((t.amount for t in parsed), Decimal("0.00"))
+    change_due = max(tendered - balance, Decimal("0.00"))
+
+    # Take the change back off the cash parts, last first; drop any cash part that ends at zero.
+    excess = change_due
+    recorded: list[Tender] = []
+    for tender in reversed(parsed):
+        if excess > 0 and tender.method == PaymentMethod.CASH:
+            kept = max(tender.amount - excess, Decimal("0.00"))
+            excess -= tender.amount - kept
+            if kept == 0:
+                continue
+            tender = Tender(method=tender.method, amount=kept, reference=tender.reference)
+        recorded.append(tender)
+    recorded.reverse()
+
+    return SplitPaymentResult(
+        tenders=tuple(recorded),
+        amount=sum((t.amount for t in recorded), Decimal("0.00")),
+        change_due=change_due,
+    )
+
+
 def payment_status(total: Decimal, paid: Decimal) -> str:
     """Determine Sale payment status based on total and paid amounts."""
     if paid >= total:
@@ -194,6 +288,10 @@ class InvoicePaymentInput:
     currency: str | None = None
     reference: str | None = None
     description: str = ""
+    # Split payments: the parts share a group id, and only the first counts toward the
+    # plan's monthly transaction limit (one payment, several methods).
+    tender_group: uuid.UUID | None = None
+    counts_toward_plan: bool = True
 
 
 @transaction.atomic
@@ -222,6 +320,8 @@ def record_invoice_payment(
         currency=legacy_kwargs.get("currency"),
         reference=legacy_kwargs.get("reference"),
         description=legacy_kwargs.get("description", ""),
+        tender_group=legacy_kwargs.get("tender_group"),
+        counts_toward_plan=legacy_kwargs.get("counts_toward_plan", True),
     )
     amount = resolved_payload.amount
     method = resolved_payload.method
@@ -311,6 +411,7 @@ def record_invoice_payment(
             object_id=payment.id,
             created_by=actor,
             notes=description or f"Payment for invoice {invoice.invoice_number}",
+            counts_toward_plan=resolved_payload.counts_toward_plan,
         )
     )
     record_payment_financial_entries(payment, trx)
@@ -320,6 +421,7 @@ def record_invoice_payment(
         sales_rep=actor,
         amount=paid_amount,
         balance_after=invoice.balance_due,
+        tender_group=resolved_payload.tender_group,
     )
     recalculate_customer_balance(customer)
 

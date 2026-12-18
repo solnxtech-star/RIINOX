@@ -24,7 +24,7 @@ class SaleQuerySet(auto_prefetch.QuerySet):
     def with_details(self) -> SaleQuerySet:
         return self.select_related(
             "organization", "customer", "warehouse", "location", "sales_rep"
-        ).prefetch_related("items__product", "items__variant", "invoices")
+        ).prefetch_related("items__product", "items__variant", "invoices", "invoices__payments__payment")
 
 
 class SaleItemQuerySet(auto_prefetch.QuerySet):

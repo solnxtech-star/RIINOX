@@ -244,6 +244,8 @@ class OrganizationSerializer(serializers.ModelSerializer):
             "receipt_template",
             "quote_template",
             "credit_note_template",
+            "invoice_reminders_enabled",
+            "invoice_reminder_interval_days",
             "plan",
             "is_active",
             "created_at",
@@ -375,6 +377,8 @@ class OrganizationUpdateSerializer(OrganizationProfileValidationMixin, serialize
             "receipt_template",
             "quote_template",
             "credit_note_template",
+            "invoice_reminders_enabled",
+            "invoice_reminder_interval_days",
         ]
         extra_kwargs = {
             # Onboarding requires these; editing must not be a way to blank them.

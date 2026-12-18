@@ -182,6 +182,16 @@ class Invoice(TimeBasedModel):
     )
     notes = models.TextField(blank=True, null=True)
     extra_data = models.JSONField(default=dict, blank=True, null=True)
+    last_emailed_at = models.DateTimeField(
+        null=True, blank=True, editable=False, help_text=_("When the invoice was last emailed to the customer."),
+    )
+    reminder_count = models.PositiveSmallIntegerField(
+        default=0, editable=False, help_text=_("Payment reminders emailed so far (manual and automatic)."),
+    )
+    auto_reminder_count = models.PositiveSmallIntegerField(
+        default=0, editable=False, help_text=_("Of those, how many were sent automatically (capped at 3)."),
+    )
+    last_reminded_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     objects = InvoiceManager()
 

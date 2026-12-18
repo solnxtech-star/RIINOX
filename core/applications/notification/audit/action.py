@@ -32,6 +32,8 @@ class AuditAction:
     INVOICE_PAYMENT_RECORDED = "invoice.payment_recorded"
     INVOICE_PAYMENT_REVERSED = "invoice.payment_reversed"
     INVOICE_CREDIT_NOTE_ISSUED = "invoice.credit_note_issued"
+    INVOICE_EMAILED = "invoice.emailed"
+    INVOICE_REMINDER_SENT = "invoice.reminder_sent"
 
     # Product Events
     PRODUCT_CREATED = "product.created"

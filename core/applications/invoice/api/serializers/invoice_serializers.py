@@ -480,6 +480,19 @@ class InvoiceUnarchiveSerializer(InvoiceArchiveSerializer):
     """Body of `unarchive_invoice`. Same shape as archiving."""
 
 
+class InvoiceEmailSerializer(serializers.Serializer):
+    """Body of `email` and `remind`. Both fields are optional."""
+
+    to = serializers.EmailField(
+        required=False, allow_blank=True,
+        help_text="Send to this address instead of the customer's email on the invoice.",
+    )
+    message = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=1000,
+        help_text="A short personal note shown in the email.",
+    )
+
+
 # =========================================================================== #
 # 3. Input: list filters
 # =========================================================================== #
@@ -737,6 +750,11 @@ class InvoiceDetailSerializer(InvoiceListSerializer):
         total = sum((item.bulk_discount for item in invoice.items.all()), Decimal(0))
         return str(Decimal(total).quantize(CENT))
 
+    last_emailed_at = serializers.DateTimeField(
+        read_only=True, allow_null=True, help_text="When the invoice was last emailed to the customer.",
+    )
+    reminder_count = serializers.IntegerField(read_only=True, help_text="Payment reminders emailed so far.")
+    last_reminded_at = serializers.DateTimeField(read_only=True, allow_null=True)
     confirmed_by = UserRefSerializer(read_only=True, allow_null=True)
     voided_by = UserRefSerializer(read_only=True, allow_null=True)
     voided_at = serializers.DateTimeField(read_only=True, allow_null=True)

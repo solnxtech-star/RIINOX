@@ -571,6 +571,7 @@ def checkout_cart(
     cart_id: Any,
     *,
     payment: dict[str, Any] | None = None,
+    payments: list[dict[str, Any]] | None = None,
     due_date: Any = None,
     scope: LocationScope | None = None,
 ) -> tuple[Sale, bool]:
@@ -613,6 +614,7 @@ def checkout_cart(
             "notes": cart.notes or None,
             "due_date": due_date,
             "payment": payment,
+            "payments": payments,
             "items": [
                 {k: v for k, v in _item_input(item).items() if not (k == "unit_price" and v is None)}
                 for item in items

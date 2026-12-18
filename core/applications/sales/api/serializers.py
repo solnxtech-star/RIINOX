@@ -73,6 +73,19 @@ class SaleInvoiceLinkSerializer(serializers.Serializer):
     status = serializers.CharField()
 
 
+class SalePaymentLineSerializer(serializers.Serializer):
+    """One payment line (receipt) on the sale's invoice."""
+
+    id = serializers.CharField(read_only=True)
+    receipt_number = serializers.CharField(read_only=True)
+    method = serializers.CharField(source="payment.method", read_only=True)
+    amount = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    reference = serializers.CharField(source="payment.reference", read_only=True)
+    tender_group = serializers.UUIDField(read_only=True, allow_null=True)
+    received_on = serializers.DateTimeField(read_only=True)
+    is_voided = serializers.BooleanField(read_only=True)
+
+
 VOIDED_INVOICE_STATUS = "cancelled"
 
 
@@ -97,6 +110,10 @@ class SaleSerializer(serializers.ModelSerializer):
     invoice = serializers.SerializerMethodField(
         help_text="Same invoice with its number and status, for links. null when not invoiced.",
     )
+    payments = serializers.SerializerMethodField(
+        help_text="Money received on the current invoice, oldest first: one line per method. Lines paid "
+                  "together (a split payment) share `tender_group`. Reversed lines stay, with `is_voided`.",
+    )
 
     class Meta:
         model = Sale
@@ -106,7 +123,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'reference_number', 'due_date', 'billing_address', 'shipping_address',
             'subtotal', 'discount_amount', 'tax_amount', 'prices_include_tax', 'total', 'change_due', 'notes',
             'cancelled_at', 'cancelled_by', 'cancel_reason',
-            'invoice_id', 'invoice',
+            'invoice_id', 'invoice', 'payments',
             'items', 'created_at'
         ]
         read_only_fields = [
@@ -131,6 +148,14 @@ class SaleSerializer(serializers.ModelSerializer):
             return None
         return {"id": str(invoice.pk), "invoice_number": invoice.invoice_number, "status": invoice.status}
 
+    @extend_schema_field(SalePaymentLineSerializer(many=True))
+    def get_payments(self, obj):
+        invoice = current_invoice(obj)
+        if invoice is None:
+            return []
+        rows = sorted(invoice.payments.all(), key=lambda row: row.received_on)
+        return SalePaymentLineSerializer(rows, many=True).data
+
 
 class SaleCancelSerializer(serializers.Serializer):
     reason = serializers.CharField(required=False, allow_blank=True, default="")
@@ -147,6 +172,11 @@ class SalePaymentTenderSerializer(serializers.Serializer):
 class SaleCreateSerializer(serializers.ModelSerializer):
     items = SaleItemCreateSerializer(many=True)
     payment = SalePaymentTenderSerializer(required=False, allow_null=True)
+    payments = SalePaymentTenderSerializer(
+        many=True, required=False,
+        help_text="Split payment: 2 to 5 parts with different methods, e.g. part cash and part transfer. "
+                  "Every part needs an amount. Use instead of `payment`, not with it.",
+    )
 
     class Meta:
         model = Sale
@@ -154,7 +184,7 @@ class SaleCreateSerializer(serializers.ModelSerializer):
             'organization', 'customer', 'warehouse', 'location',
             'sales_rep', 'currency',
             'reference_number', 'due_date', 'billing_address', 'shipping_address',
-            'discount_amount', 'notes', 'items', 'payment'
+            'discount_amount', 'notes', 'items', 'payment', 'payments'
         ]
         extra_kwargs = {
             'organization': {'required': False},

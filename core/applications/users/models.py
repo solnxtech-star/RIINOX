@@ -336,6 +336,20 @@ class Organization(TimeBasedModel):
         limit_choices_to={"template_type": "credit_note", "is_active": True},
     )
     postal_code = CharField(_("Postal/ZIP code"), max_length=20, blank=True, null=True)
+
+    # Automatic payment reminders by email for overdue customer invoices (off by default).
+    invoice_reminders_enabled = BooleanField(
+        default=False,
+        help_text=_("Email customers automatically when an invoice is overdue."),
+    )
+    invoice_reminder_interval_days = PositiveSmallIntegerField(
+        default=7,
+        validators=[MinValueValidator(1), MaxValueValidator(60)],
+        help_text=_(
+            "First reminder this many days after the due date, then again every this many days "
+            "while unpaid, up to 3 automatic reminders."
+        ),
+    )
     objects = OrganizationManager()
 
     class Meta(auto_prefetch.Model.Meta):

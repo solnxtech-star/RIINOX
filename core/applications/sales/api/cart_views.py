@@ -126,6 +126,7 @@ class CartViewSet(OrganizationScopedMixin, viewsets.GenericViewSet):
             *self._args(),
             pk,
             payment=dict(payment) if payment else None,
+            payments=[dict(part) for part in body.get("payments") or []] or None,
             due_date=body.get("due_date"),
             scope=self.location_scope,
         )

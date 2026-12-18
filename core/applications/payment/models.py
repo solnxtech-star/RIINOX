@@ -186,6 +186,16 @@ class InvoicePayment(TimeBasedModel):
         decimal_places=2,
         help_text=_("Remaining balance on the invoice immediately after this payment."),
     )
+    tender_group = models.UUIDField(
+        null=True,
+        blank=True,
+        db_index=True,
+        editable=False,
+        help_text=_(
+            "Set when one payment was made with several methods at once (e.g. part cash, part transfer): "
+            "every part is its own line with its own method, and they share this id."
+        ),
+    )
     pdf_file = models.FileField(
         upload_to=MediaHelper.get_image_upload_path,
         blank=True,
