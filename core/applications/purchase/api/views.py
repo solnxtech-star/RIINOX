@@ -1,16 +1,21 @@
 import csv
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.http import HttpResponse
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from core.applications.inventory.services import get_purchase_stock_activity
 from core.applications.invoice.models import PurchaseInvoice
+from core.applications.invoice.services.purchase_invoices import void_purchase_invoice
 from core.applications.notification.audit.context import AuditContext
+from core.applications.payment.api.serializers import PaymentReverseSerializer
 from core.applications.payment.models import PurchasePayment
+from core.applications.payment.services.reversals import reverse_purchase_payment
 from core.applications.products.models import ProductBatch
 from core.applications.purchase.api.permissions import PurchasePermission
 from core.applications.purchase.api.schemas import purchase_schema
@@ -301,6 +306,42 @@ class PurchaseViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         output = PurchasePaymentSerializer(purchase_payment, context=self.get_serializer_context())
         return Response(output.data, status=status.HTTP_201_CREATED)
 
+    @action(detail=True, methods=["post"], url_path=r"payments/(?P<payment_id>[0-9a-fA-F-]{32,36})/reverse")
+    def reverse_payment(self, request, *args, **kwargs):
+        """Undo a supplier payment recorded by mistake. Body: {"reason": "..."} (required)."""
+        purchase = self.get_object()
+        serializer = PaymentReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        row = reverse_purchase_payment(
+            purchase=purchase,
+            payment_id=kwargs["payment_id"],
+            actor=request.user,
+            reason=serializer.validated_data["reason"],
+            audit_context=AuditContext.from_request(request),
+        )
+        row = PurchasePayment.objects.select_related("payment", "recorded_by", "voided_by").get(pk=row.pk)
+        return Response(PurchasePaymentSerializer(row, context=self.get_serializer_context()).data)
+
+    @action(detail=True, methods=["post"],
+            url_path=r"purchase-invoice/(?P<invoice_id>[0-9a-fA-F-]{32,36})/void")
+    def void_purchase_invoice(self, request, *args, **kwargs):
+        """Void a supplier invoice recorded by mistake. Body: {"reason": "..."} (required)."""
+        purchase = self.get_object()
+        serializer = PaymentReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            invoice = void_purchase_invoice(
+                purchase,
+                kwargs["invoice_id"],
+                actor=request.user,
+                reason=serializer.validated_data["reason"],
+                audit_context=AuditContext.from_request(request),
+            )
+        except DjangoValidationError as exc:
+            raise ValidationError(exc.message_dict if hasattr(exc, "message_dict") else exc.messages) from exc
+        invoice = PurchaseInvoice.objects.with_details().get(pk=invoice.pk)
+        return Response(PurchaseInvoiceSerializer(invoice, context=self.get_serializer_context()).data)
+
     @action(detail=True, methods=["get", "post"], url_path="returns")
     def returns(self, request, *args, **kwargs):
         purchase = self.get_object()
@@ -324,12 +365,16 @@ class PurchaseViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         for row in raw_items:
             batch_obj = None
             if row.get("batch"):
-                batch_obj = ProductBatch.objects.filter(pk=row["batch"]).first()
+                # Only this organization's batches (any other id is treated as "no batch").
+                batch_obj = ProductBatch.objects.filter(
+                    pk=row["batch"], product__organization=self.organization
+                ).first()
             resolved_items.append(
                 {
                     "purchase_item": row["purchase_item"],
                     "quantity": row["quantity"],
                     "batch": batch_obj,
+                    "reason": row.get("reason", ""),
                 }
             )
         purchase_return = create_purchase_return(
@@ -337,6 +382,7 @@ class PurchaseViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
             actor=request.user,
             items=resolved_items,
             reason=serializer.validated_data.get("reason", ""),
+            return_date=serializer.validated_data.get("return_date"),
             audit_context=AuditContext.from_request(request),
         )
         output = PurchaseReturnSerializer(purchase_return, context=self.get_serializer_context())

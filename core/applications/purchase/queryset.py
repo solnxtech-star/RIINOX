@@ -39,6 +39,7 @@ class PurchaseQuerySet(auto_prefetch.QuerySet):
             "items__product",
             "items__variant",
             "items__unit",
+            "items__return_items",
             "purchase_invoices__items",
             "payments__payment",
             "returns__items",

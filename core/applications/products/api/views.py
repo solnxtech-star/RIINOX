@@ -1,3 +1,5 @@
+import uuid
+
 from rest_framework import viewsets, mixins, status
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter, OrderingFilter
@@ -118,6 +120,13 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         product_type = self.request.query_params.get("product_type")
         if product_type:
             qs = qs.filter(product_type=product_type)
+        supplier_param = self.request.query_params.get("supplier")
+        if supplier_param:
+            # Main or other supplier: the main one is always in `vendors` too.
+            try:
+                qs = qs.filter(vendors__id=uuid.UUID(str(supplier_param)))
+            except ValueError:
+                qs = qs.none()
         warehouse_param = self.request.query_params.get("warehouse")
         if warehouse_param:
             # EXISTS instead of a join + DISTINCT over every product column (same products).

@@ -42,6 +42,7 @@ logger = logging.getLogger("billing")
 TRACKED_FILES: tuple[tuple[str, str, Callable[[Any], Any]], ...] = (
     ("products.ProductImage", "image", lambda row: row.product.organization_id),
     ("users.Organization", "logo", lambda row: row.pk),
+    ("warehouse.Warehouse", "logo", lambda row: row.organization_id),
     ("invoice.DocumentTemplate", "file", lambda row: row.organization_id),
     ("invoice.PurchaseInvoice", "supporting_document", lambda row: row.organization_id),
     ("purchase.Purchase", "supporting_document", lambda row: row.organization_id),

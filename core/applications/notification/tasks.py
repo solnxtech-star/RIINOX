@@ -119,12 +119,10 @@ def scan_overdue_invoices() -> dict[str, int]:
 
 def _scan_overdue_invoices() -> dict[str, int]:
     from core.applications.notification.dispatch import already_sent
-    from django.db.models import DecimalField
-    from django.db.models import ExpressionWrapper
-    from django.db.models import F
 
     from core.applications.invoice.models import Invoice
     from core.applications.invoice.queryset import OUTSTANDING_STATUSES
+    from core.applications.invoice.queryset import balance_expression
     from core.applications.notification.dispatch import deliver
     from core.applications.notification.events import OVERDUE_PAYMENT
     from core.applications.notification.preferences import setting_for
@@ -133,7 +131,7 @@ def _scan_overdue_invoices() -> dict[str, int]:
     from core.helper.org_time import organization_today
 
     alerted = failed = 0
-    balance = ExpressionWrapper(F("total") - F("amount_paid"), output_field=DecimalField(max_digits=14, decimal_places=2))
+    balance = balance_expression()
     organization_ids = Invoice.objects.filter(status__in=OUTSTANDING_STATUSES).values_list(
         "organization", flat=True
     ).distinct()

@@ -376,6 +376,11 @@ class PurchaseReturn(TimeBasedModel):
         default="",
         help_text=_("Reason for returning goods to the supplier."),
     )
+    return_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text=_("The day the goods actually went back to the supplier. Defaults to the day it was recorded."),
+    )
     total_refund_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -437,6 +442,12 @@ class PurchaseReturnItem(TimeBasedModel):
     )
     quantity = models.PositiveIntegerField(
         help_text=_("Quantity returned in the purchase item's ordered unit."),
+    )
+    reason = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=_("Why this line went back (e.g. 'Damaged in transit'). The return's own reason covers the rest."),
     )
     unit_cost = models.DecimalField(
         max_digits=12,

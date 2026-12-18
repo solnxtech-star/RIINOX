@@ -25,5 +25,10 @@ class PaymentPermission(BasePermission):
         membership = resolve_active_membership(request, view)
         if membership is None:
             raise NotFound("Organization not found.")
-        codes = WRITE_CODES if getattr(view, "action", None) == "create" else READ_CODES
+        action = getattr(view, "action", None)
+        codes = (
+            (PermissionCode.REVERSE_PAYMENT,) if action == "reverse"
+            else WRITE_CODES if action == "create"
+            else READ_CODES
+        )
         return any(services.has_org_permission(user, membership.organization, code) for code in codes)

@@ -30,6 +30,8 @@ class AuditAction:
     INVOICE_ARCHIVED = "invoice.archived"
     INVOICE_UNARCHIVED = "invoice.unarchived"
     INVOICE_PAYMENT_RECORDED = "invoice.payment_recorded"
+    INVOICE_PAYMENT_REVERSED = "invoice.payment_reversed"
+    INVOICE_CREDIT_NOTE_ISSUED = "invoice.credit_note_issued"
 
     # Product Events
     PRODUCT_CREATED = "product.created"
@@ -51,6 +53,7 @@ class AuditAction:
     PURCHASE_ORDER_CANCELLED = "purchase_order.cancelled"
     PURCHASE_ORDER_DELETED = "purchase_order.deleted"
     PURCHASE_PAYMENT_RECORDED = "purchase_order.payment_recorded"
+    PURCHASE_PAYMENT_REVERSED = "purchase_order.payment_reversed"
     PURCHASE_RETURN_CREATED = "purchase_return.created"
     PURCHASE_INVOICE_RECORDED = "purchase_invoice.recorded"
     PURCHASE_INVOICE_VOIDED = "purchase_invoice.voided"

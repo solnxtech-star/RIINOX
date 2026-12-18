@@ -10,6 +10,7 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from core.applications.inventory.services import StockTarget
@@ -167,6 +168,34 @@ def _validate_product_tenant_references(
         raise ValidationError(
             {"brand": "Selected brand belongs to a different organization."}
         )
+
+    primary = product_fields.get("primary_supplier")
+    if primary and getattr(primary, "organization_id", None) != organization.id:
+        raise ValidationError(
+            {"primary_supplier": "Selected supplier belongs to a different organization."}
+        )
+    for vendor in product_fields.get("supplier_ids") or []:
+        if getattr(vendor, "organization_id", None) != organization.id:
+            raise ValidationError(
+                {"supplier_ids": "A selected supplier belongs to a different organization."}
+            )
+
+
+_UNSET = object()
+
+
+def _sync_suppliers(product: Product, suppliers: Any) -> None:
+    """
+    Other suppliers live on Vendor.products_supplied (product.vendors). The primary
+    supplier is always one of them, so a vendor's product list includes it.
+    `suppliers` _UNSET means "not sent": keep the other suppliers as they are.
+    """
+    if suppliers is not _UNSET:
+        product.vendors.set(list(suppliers or []))
+    if product.primary_supplier_id:
+        product.vendors.add(product.primary_supplier_id)
+    # The viewset preloads `vendors`; drop that copy so the response shows the new list.
+    getattr(product, "_prefetched_objects_cache", {}).pop("vendors", None)
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +370,7 @@ def create_product(
         product_fields=product_fields,
     )
     _validate_product_tenant_references(organization, product_fields)
+    suppliers = product_fields.pop("supplier_ids", _UNSET)
 
     if resolved_relations.quantity_in_stock > 0 and not resolved_relations.warehouse:
         raise ValidationError(
@@ -382,6 +412,7 @@ def create_product(
     _save_new_product(product, auto_sku=auto_sku)
 
     _sync_product_nested_relations(product, resolved_relations, is_create=True)
+    _sync_suppliers(product, suppliers)
 
     if resolved_relations.quantity_in_stock > 0 and resolved_relations.warehouse:
         create_opening_stock(
@@ -424,6 +455,7 @@ def update_product(
         existing_product=product,
     )
     _validate_product_tenant_references(organization, product_fields)
+    suppliers = product_fields.pop("supplier_ids", _UNSET)
 
     product_fields.pop("opening_stock", None)  # history: set once at creation
     new_type = product_fields.get("product_type") or product.product_type
@@ -457,6 +489,7 @@ def update_product(
     product.save()
 
     _sync_product_nested_relations(product, resolved_relations, is_create=False)
+    _sync_suppliers(product, suppliers)
 
     return product
 
@@ -489,7 +522,14 @@ def archive_product(
 
     was_active = product.status != ProductStatusChoices.ARCHIVED
     product.status = ProductStatusChoices.ARCHIVED
-    product.save(update_fields=["status", "updated_at"])
+    update_fields = ["status", "updated_at"]
+    if was_active:
+        # Archiving an already-archived product keeps the original who/when/why.
+        product.archived_at = timezone.now()
+        product.archived_by = user
+        product.archive_reason = (reason or "")[:255]
+        update_fields += ["archived_at", "archived_by", "archive_reason"]
+    product.save(update_fields=update_fields)
 
     if was_active:
         release_usage(product.organization, UsageMetric.PRODUCTS)
@@ -533,7 +573,10 @@ def restore_product(
         consume_usage(product.organization, UsageMetric.PRODUCTS)
 
     product.status = ProductStatusChoices.ACTIVE
-    product.save(update_fields=["status", "updated_at"])
+    product.archived_at = None
+    product.archived_by = None
+    product.archive_reason = ""
+    product.save(update_fields=["status", "archived_at", "archived_by", "archive_reason", "updated_at"])
 
     if user:
         audit_record(

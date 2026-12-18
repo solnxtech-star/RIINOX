@@ -6,6 +6,7 @@ from datetime import date
 from rest_framework import mixins
 from rest_framework import status
 from rest_framework import viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.filters import OrderingFilter
 from rest_framework.filters import SearchFilter
@@ -15,11 +16,13 @@ from core.applications.notification.audit.context import AuditContext
 from core.applications.payment.api.permissions import PaymentPermission
 from core.applications.payment.api.schemas import payment_schema
 from core.applications.payment.api.serializers import PaymentCreateSerializer
+from core.applications.payment.api.serializers import PaymentReverseSerializer
 from core.applications.payment.api.serializers import PaymentSerializer
 from core.applications.payment.api.serializers import RecordedPaymentSerializer
 from core.applications.payment.models import InvoicePayment
 from core.applications.payment.services.receipts import ReceivePaymentInput
 from core.applications.payment.services.receipts import receive_invoice_payment
+from core.applications.payment.services.reversals import reverse_invoice_payment
 from core.applications.users.permissions import OrganizationScopedMixin
 from core.helper.enums import PaymentMethod
 from core.helper.pagination import CustomPagination
@@ -79,6 +82,28 @@ class PaymentViewSet(
         receipt.replayed = result.replayed
         data = RecordedPaymentSerializer(receipt, context=self.get_serializer_context()).data
         return Response(data, status=status.HTTP_200_OK if result.replayed else status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["post"])
+    def reverse(self, request, *args, **kwargs):
+        """
+        Undo a payment recorded by mistake. Body: {"reason": "..."} (required). The amount goes
+        back on the invoice. Needs REVERSE_PAYMENT (Owner, Administrator). Reversing an
+        already reversed payment returns it unchanged.
+        """
+        serializer = PaymentReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        receipt = reverse_invoice_payment(
+            organization=self.organization,
+            receipt_id=kwargs.get("pk"),
+            actor=request.user,
+            reason=serializer.validated_data["reason"],
+            location_scope=self.location_scope,
+            audit_context=AuditContext.from_request(request),
+        )
+        receipt = InvoicePayment.objects.select_related(
+            "payment", "sales_rep", "voided_by", "invoice__customer", "invoice__warehouse"
+        ).get(pk=receipt.pk)
+        return Response(PaymentSerializer(receipt, context=self.get_serializer_context()).data)
 
 
 def _apply_filters(queryset, params):

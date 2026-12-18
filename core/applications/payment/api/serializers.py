@@ -34,12 +34,13 @@ class _InvoiceRefSerializer(serializers.Serializer):
     status = serializers.CharField(read_only=True)
     total = serializers.DecimalField(read_only=True, **MONEY)
     amount_paid = serializers.DecimalField(read_only=True, **MONEY)
+    credited_amount = serializers.DecimalField(read_only=True, **MONEY)
     balance_due = serializers.SerializerMethodField()
     due_date = serializers.DateField(read_only=True)
 
     @extend_schema_field(serializers.DecimalField(**MONEY))
     def get_balance_due(self, invoice) -> str:
-        balance = max(invoice.total - invoice.amount_paid, Decimal("0.00"))
+        balance = max(invoice.balance_due, Decimal("0.00"))
         return serializers.DecimalField(**MONEY).to_representation(balance)
 
 
@@ -54,13 +55,14 @@ class PaymentSerializer(serializers.ModelSerializer):
     customer = _PaymentPartySerializer(source="invoice.customer", read_only=True)
     location = _PaymentPartySerializer(source="invoice.warehouse", read_only=True)
     received_by = _PaymentUserSerializer(source="sales_rep", read_only=True, allow_null=True)
+    voided_by = _PaymentUserSerializer(read_only=True, allow_null=True)
 
     class Meta:
         model = InvoicePayment
         fields = [
             "id", "receipt_number", "amount", "currency", "method", "reference", "note",
             "balance_after", "invoice", "customer", "location", "received_by",
-            "received_on", "is_voided",
+            "received_on", "is_voided", "voided_at", "voided_by", "void_reason",
         ]
         read_only_fields = fields
 
@@ -106,3 +108,12 @@ class PaymentCreateSerializer(serializers.Serializer):
         if unknown:
             raise serializers.ValidationError({key: ["Unknown field."] for key in unknown})
         return attrs
+
+
+class PaymentReverseSerializer(serializers.Serializer):
+    """Body of a payment reversal (customer or supplier) and of a supplier invoice void."""
+
+    reason = serializers.CharField(
+        max_length=MAX_NOTE_LENGTH,
+        help_text="Why (e.g. 'Transfer bounced'). Required; kept in the audit log.",
+    )

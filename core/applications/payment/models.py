@@ -201,6 +201,7 @@ class InvoicePayment(TimeBasedModel):
         limit_choices_to={"memberships__role__slug": "admin"},
     )
     voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=500, blank=True, default="", help_text=_("Why the payment was reversed."))
     received_on = models.DateTimeField(auto_now_add=True)
 
     class Meta(auto_prefetch.Model.Meta):
@@ -328,6 +329,7 @@ class PurchasePayment(TimeBasedModel):
         limit_choices_to={"memberships__role__slug": "admin"},
     )
     voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=500, blank=True, default="", help_text=_("Why the payment was reversed."))
     received_on = models.DateTimeField(auto_now_add=True)
 
     class Meta(auto_prefetch.Model.Meta):

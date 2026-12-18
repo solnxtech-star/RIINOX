@@ -374,6 +374,7 @@ class TransactionTypeChoices(TextChoices):
     RETURN = "return", _("Customer Return")
     OPENING_STOCK = "opening_stock", _("Opening Stock")
     EXPENSE = "expense", _("Operating Expense")
+    PAYMENT_REVERSED = "payment_reversed", _("Payment Reversed")
 
 
 class TransactionStatusChoices(TextChoices):
@@ -595,6 +596,7 @@ class PermissionCode(TextChoices):
     CANCEL_RECEIPT = "CANCEL_RECEIPT"
     VIEW_PAYMENTS = "VIEW_PAYMENTS"
     RECORD_PAYMENT = "RECORD_PAYMENT"
+    REVERSE_PAYMENT = "REVERSE_PAYMENT"  # customer and supplier payments; Owner + Administrator
     # expenses
     VIEW_EXPENSES = "VIEW_EXPENSES"
     RECORD_EXPENSE = "RECORD_EXPENSE"

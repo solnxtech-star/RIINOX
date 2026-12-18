@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from core.applications.users.api.serializers.organization_serializers import OrganizationProfileValidationMixin
 from core.applications.warehouse.models import Warehouse, StockLocation
 from core.applications.warehouse.services import create_warehouse
+
+_clean_state = OrganizationProfileValidationMixin._clean_state
+_clean_phone = OrganizationProfileValidationMixin._clean_phone
 
 
 class WarehouseSerializer(serializers.ModelSerializer):
@@ -15,6 +19,11 @@ class WarehouseSerializer(serializers.ModelSerializer):
             "name",
             "code",
             "address",
+            "city",
+            "state",
+            "phone",
+            "email",
+            "logo",
             "manager",
             "location_type",
             "is_default",
@@ -27,6 +36,7 @@ class WarehouseSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "is_default", "created_at", "updated_at"]
         extra_kwargs = {
             "organization": {"required": False},
+            "logo": {"help_text": "Image upload (multipart). Send null to remove. Counts towards the plan's storage."},
         }
 
     def to_internal_value(self, data):
@@ -56,6 +66,18 @@ class WarehouseSerializer(serializers.ModelSerializer):
                     raise serializers.ValidationError(
                         {"manager": "Assigned manager is not an active member of this organization."}
                     )
+
+            # Same rules as the organization's own state and phone, using its country.
+            errors = {}
+            country = url_org.country or ""
+            for field, clean in (("state", _clean_state), ("phone", _clean_phone)):
+                if attrs.get(field):
+                    try:
+                        attrs[field] = clean(attrs[field].strip(), country)
+                    except serializers.ValidationError as exc:
+                        errors[field] = exc.detail
+            if errors:
+                raise serializers.ValidationError(errors)
         return super().validate(attrs)
 
     def create(self, validated_data):

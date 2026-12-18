@@ -33,6 +33,9 @@ class PurchasePermission(BaseTenantPermission):
         "purchase_invoice": PermissionCode.CREATE_PURCHASE,
         "payments": PermissionCode.CREATE_PURCHASE,
         "returns": PermissionCode.CREATE_PURCHASE,
+        # Corrections to money records.
+        "reverse_payment": PermissionCode.REVERSE_PAYMENT,
+        "void_purchase_invoice": PermissionCode.CANCEL_INVOICE,
     }
     default_permission: str = PermissionCode.VIEW_PURCHASES
 

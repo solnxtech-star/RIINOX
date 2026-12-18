@@ -238,7 +238,9 @@ def record_invoice_payment(
     description = resolved_payload.description
 
     invoice = invoice.__class__.objects.select_for_update().get(pk=invoice.pk)
-    if invoice.status == InvoiceStatusChoices.PAID or invoice.amount_paid >= invoice.total:
+    # Credit notes (returned goods) take their part off what is owed, like a payment would.
+    settled_target = invoice.total - invoice.credited_amount
+    if invoice.status == InvoiceStatusChoices.PAID or invoice.amount_paid >= settled_target:
         msg = "The invoice is already fully paid."
         raise InvoiceNotPayableError(
             msg, detail={"invoice_id": str(invoice.pk), "status": str(invoice.status)}
@@ -250,7 +252,7 @@ def record_invoice_payment(
             msg, detail={"invoice_id": str(invoice.pk), "status": str(invoice.status)}
         )
 
-    balance_due = invoice.total - invoice.amount_paid
+    balance_due = invoice.balance_due
 
     if amount is None or amount == "":
         amount_val = balance_due
@@ -292,7 +294,7 @@ def record_invoice_payment(
 
     invoice.amount_paid = new_paid
     invoice.status = (
-        InvoiceStatusChoices.PAID if new_paid >= invoice.total else InvoiceStatusChoices.PARTIALLY_PAID
+        InvoiceStatusChoices.PAID if new_paid >= settled_target else InvoiceStatusChoices.PARTIALLY_PAID
     )
     invoice.save(update_fields=["amount_paid", "status", "updated_at"])
 
@@ -317,7 +319,7 @@ def record_invoice_payment(
         payment=payment,
         sales_rep=actor,
         amount=paid_amount,
-        balance_after=invoice.total - new_paid,
+        balance_after=invoice.balance_due,
     )
     recalculate_customer_balance(customer)
 

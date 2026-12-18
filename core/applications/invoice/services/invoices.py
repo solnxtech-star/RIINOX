@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 from zoneinfo import ZoneInfoNotFoundError
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ObjectDoesNotExist
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
@@ -1879,7 +1880,8 @@ def archive_invoice(
 
     before = _archive_snapshot(invoice)
     invoice.archived_at = timezone.now()
-    invoice.save(update_fields=["archived_at", "updated_at"])
+    invoice.archived_by = actor if isinstance(actor, get_user_model()) else None
+    invoice.save(update_fields=["archived_at", "archived_by", "updated_at"])
 
     record(
         action=AuditAction.INVOICE_ARCHIVED,
@@ -1925,7 +1927,8 @@ def unarchive_invoice(
 
     before = _archive_snapshot(invoice)
     invoice.archived_at = None
-    invoice.save(update_fields=["archived_at", "updated_at"])
+    invoice.archived_by = None
+    invoice.save(update_fields=["archived_at", "archived_by", "updated_at"])
 
     record(
         action=AuditAction.INVOICE_UNARCHIVED,

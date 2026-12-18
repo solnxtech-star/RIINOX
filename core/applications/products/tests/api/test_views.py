@@ -19,6 +19,7 @@ EXPECTED_PRODUCT_FIELDS = [
     'status', 'organization', 'category', 'brand', 'created_by',
     'current_stock', 'batches', 'bulk_discounts', 'unit_conversions', 'variants',
     'images', 'primary_image_url',
+    'primary_supplier', 'suppliers', 'archived_at', 'archived_by', 'archived_by_name', 'archive_reason',
 ]
 
 EXPECTED_PRODUCT_FIELDS_NO_COSTS = [

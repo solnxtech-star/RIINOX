@@ -557,6 +557,28 @@ class InvoiceListFilterSerializer(serializers.Serializer):
 # =========================================================================== #
 
 
+class CreditNoteRefSerializer(serializers.Serializer):
+    """A credit note for returned goods: its number, date and how its amount was used."""
+
+    id = serializers.CharField(read_only=True)
+    credit_note_number = serializers.CharField(read_only=True)
+    issue_date = serializers.DateField(read_only=True)
+    currency = serializers.CharField(read_only=True)
+    amount = serializers.DecimalField(read_only=True, **MONEY)
+    applied_amount = serializers.DecimalField(
+        read_only=True, **MONEY, help_text="Taken off what the customer still owed on the invoice.",
+    )
+    refunded_amount = serializers.DecimalField(
+        read_only=True, **MONEY, help_text="Handed back to the customer (they had already paid for those goods).",
+    )
+    reason = serializers.CharField(read_only=True)
+    invoice_id = serializers.CharField(read_only=True)
+    invoice_number = serializers.CharField(source="invoice.invoice_number", read_only=True)
+    sale_return_id = serializers.CharField(read_only=True, allow_null=True)
+    customer_id = serializers.CharField(read_only=True)
+    created_at = serializers.DateTimeField(read_only=True)
+
+
 class UserRefSerializer(serializers.Serializer):
     id = serializers.CharField(read_only=True, help_text="The user's id: an integer, sent as a string (e.g. \"7\").")
     name = serializers.SerializerMethodField()
@@ -628,6 +650,9 @@ class InvoiceStateSerializer(serializers.Serializer):
     status = serializers.CharField(read_only=True)
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     archived_at = serializers.DateTimeField(read_only=True, allow_null=True)
+    archived_by = UserRefSerializer(
+        read_only=True, allow_null=True, help_text="Who archived the invoice. null when not archived.",
+    )
     is_archived = serializers.SerializerMethodField()
     available_actions = serializers.SerializerMethodField()
 
@@ -655,6 +680,11 @@ class InvoiceListSerializer(InvoiceStateSerializer):
     currency = serializers.CharField(read_only=True)
     total = serializers.DecimalField(read_only=True, **MONEY)
     amount_paid = serializers.DecimalField(read_only=True, **MONEY)
+    credited_amount = serializers.DecimalField(
+        read_only=True, **MONEY,
+        help_text="Taken off what is owed by credit notes for returned goods (not money received). "
+                  "balance_due = total - amount_paid - credited_amount.",
+    )
     balance_due = serializers.DecimalField(read_only=True, **MONEY)
     order_code = serializers.CharField(read_only=True, allow_null=True, default=None)
     is_sale_origin = serializers.BooleanField(read_only=True)
@@ -714,7 +744,14 @@ class InvoiceDetailSerializer(InvoiceListSerializer):
 
     replaces = InvoiceRefSerializer(read_only=True, allow_null=True)
     corrections = InvoiceRefSerializer(many=True, read_only=True)
+    credit_notes = serializers.SerializerMethodField(
+        help_text="Credit notes issued against this invoice for returned goods, newest first.",
+    )
     updated_at = serializers.DateTimeField(read_only=True)
+
+    @extend_schema_field(CreditNoteRefSerializer(many=True))
+    def get_credit_notes(self, invoice: Any) -> list[dict[str, Any]]:
+        return CreditNoteRefSerializer(invoice.credit_notes.order_by("-created_at"), many=True).data
 
 
 class InvoiceSummarySerializer(serializers.Serializer):

@@ -22,6 +22,12 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
     unit_multiplier = serializers.SerializerMethodField()
     received_value = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     ordered_value = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    quantity_returned = serializers.SerializerMethodField(
+        help_text="Already sent back to the supplier, over all returns (ordered unit).",
+    )
+    quantity_returnable = serializers.SerializerMethodField(
+        help_text="Still allowed in a new return: received minus returned. Use as the max in the return form.",
+    )
 
     class Meta:
         model = PurchaseItem
@@ -38,6 +44,8 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
             "unit_multiplier",
             "quantity_ordered",
             "quantity_received",
+            "quantity_returned",
+            "quantity_returnable",
             "purchase_cost",
             "discount",
             "received_value",
@@ -55,6 +63,13 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
             "quantity_received",
             "created_at",
         ]
+
+    def get_quantity_returned(self, obj) -> int:
+        # Uses the prefetched `return_items` (Purchase.objects.with_details()).
+        return sum(row.quantity for row in obj.return_items.all())
+
+    def get_quantity_returnable(self, obj) -> int:
+        return max((obj.quantity_received or 0) - self.get_quantity_returned(obj), 0)
 
     def get_variant_name(self, obj) -> str | None:
         return obj.variant.name if obj.variant else None
@@ -297,6 +312,13 @@ class PurchaseCreateSerializer(serializers.ModelSerializer):
             "discount": {
                 "required": False,
                 "help_text": "Optional global order-level discount (defaults to 0.00). Also automatically synchronized when a Supplier Invoice is recorded.",
+            },
+            "status": {
+                "help_text": (
+                    "Only 'draft' or 'ordered' can be sent here (back to 'draft' only before any goods "
+                    "arrive). 'partially_received'/'received' come from POST .../receive/ and 'cancelled' "
+                    "from POST .../cancel/; sending them is a 400."
+                ),
             },
         }
 
@@ -676,6 +698,10 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             "recorded_by",
             "recorded_by_name",
             "is_voided",
+            "voided_at",
+            "voided_by",
+            "voided_by_name",
+            "void_reason",
             "received_on",
             "created_at",
         ]
@@ -686,6 +712,13 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             return None
         return getattr(obj.recorded_by, "name", None) or obj.recorded_by.email
 
+    voided_by_name = serializers.SerializerMethodField()
+
+    def get_voided_by_name(self, obj) -> str | None:
+        if not obj.voided_by:
+            return None
+        return getattr(obj.voided_by, "name", None) or obj.voided_by.email
+
 
 class PurchaseReturnItemCreateSerializer(serializers.Serializer):
     purchase_item = serializers.UUIDField(help_text="UUID of the PurchaseItem being returned.")
@@ -695,6 +728,13 @@ class PurchaseReturnItemCreateSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Optional UUID of the ProductBatch being returned.",
     )
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=255,
+        help_text="Why this line goes back, e.g. 'Damaged in transit'. Optional.",
+    )
 
 
 class PurchaseReturnCreateSerializer(serializers.Serializer):
@@ -702,7 +742,12 @@ class PurchaseReturnCreateSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         default="",
-        help_text="Reason for returning the goods to the supplier.",
+        help_text="Reason for the whole return. Optional when each line has its own reason.",
+    )
+    return_date = serializers.DateField(
+        required=False,
+        allow_null=True,
+        help_text="Day the goods actually went back (YYYY-MM-DD). Not in the future. Defaults to today.",
     )
     items = PurchaseReturnItemCreateSerializer(
         many=True,
@@ -727,6 +772,7 @@ class PurchaseReturnItemSerializer(serializers.ModelSerializer):
             "batch",
             "batch_number",
             "quantity",
+            "reason",
             "unit_cost",
             "line_total",
             "created_at",
@@ -754,6 +800,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
             "returned_by",
             "returned_by_name",
             "reason",
+            "return_date",
             "total_refund_amount",
             "items",
             "created_at",

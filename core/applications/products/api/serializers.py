@@ -26,8 +26,52 @@ from core.applications.products.services import (
 )
 from core.applications.products.units import check_unit_choice
 from core.applications.users.services import has_org_permission
+from core.applications.vendors.models import Vendor
 from core.applications.warehouse.models import Warehouse
 from core.helper.enums import PermissionCode
+
+
+class ProductSupplierSerializer(serializers.Serializer):
+    """Schema only: one supplier of the product."""
+
+    id = serializers.CharField()
+    company_name = serializers.CharField()
+    is_primary = serializers.BooleanField()
+
+
+class ProductSupplierAndArchiveFieldsMixin(serializers.Serializer):
+    """
+    Read fields shared by the product read and write serializers: the product's
+    suppliers (main one first) and who archived it, when and why.
+    """
+
+    suppliers = serializers.SerializerMethodField(
+        help_text="Every supplier of the product, the main one first (`is_primary`).",
+    )
+    archived_by_name = serializers.SerializerMethodField(
+        help_text="Name of who archived the product. null when not archived.",
+    )
+
+    @extend_schema_field(ProductSupplierSerializer(many=True))
+    def get_suppliers(self, obj):
+        vendors = sorted(obj.vendors.all(), key=lambda v: (v.pk != obj.primary_supplier_id, v.company_name.lower()))
+        return [
+            {"id": str(v.pk), "company_name": v.company_name, "is_primary": v.pk == obj.primary_supplier_id}
+            for v in vendors
+        ]
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_archived_by_name(self, obj):
+        user = obj.archived_by
+        if user is None:
+            return None
+        return user.name or user.email.split("@")[0]
+
+
+SUPPLIER_AND_ARCHIVE_FIELDS = [
+    'primary_supplier', 'suppliers', 'archived_at', 'archived_by', 'archived_by_name', 'archive_reason',
+]
+SUPPLIER_AND_ARCHIVE_READ_ONLY = ['archived_at', 'archived_by', 'archive_reason']
 
 
 class ProductBatchSerializer(serializers.ModelSerializer):
@@ -382,7 +426,8 @@ class ProductUnitFieldsMixin:
         return self._check_unit(value, 'low_stock_alert_unit')
 
 
-class ProductSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, serializers.ModelSerializer):
+class ProductSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, ProductSupplierAndArchiveFieldsMixin,
+                        serializers.ModelSerializer):
     batches = ProductBatchSerializer(many=True, read_only=True)
     bulk_discounts = ProductBulkDiscountSerializer(many=True, read_only=True)
     unit_conversions = ProductUnitConversionSerializer(many=True, read_only=True)
@@ -404,10 +449,10 @@ class ProductSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, serial
             'minimum_stock_level', 'low_stock_alert_unit', 'opening_stock',
             'status', 'organization', 'category', 'brand', 'created_by',
             'current_stock', 'batches', 'bulk_discounts', 'unit_conversions', 'variants',
-            'images', 'primary_image_url',
+            'images', 'primary_image_url', *SUPPLIER_AND_ARCHIVE_FIELDS,
         ]
         read_only_fields = ['id', 'visible', 'opening_stock', 'status', 'organization', 'created_by',
-                            'created_at', 'updated_at']
+                            'created_at', 'updated_at', 'primary_supplier', *SUPPLIER_AND_ARCHIVE_READ_ONLY]
 
     @extend_schema_field(OpenApiTypes.INT)
     def get_current_stock(self, obj) -> int:
@@ -459,7 +504,18 @@ class ProductSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, serial
         return data
 
 
-class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, serializers.ModelSerializer):
+class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, ProductSupplierAndArchiveFieldsMixin,
+                              serializers.ModelSerializer):
+    supplier_ids = serializers.PrimaryKeyRelatedField(
+        queryset=Vendor.objects.all(),
+        many=True,
+        write_only=True,
+        required=False,
+        help_text=(
+            "The product's other suppliers (vendor ids), not counting `primary_supplier`. Replaces the "
+            "list when sent; leave out to keep it. Send [] to clear it. Read them back from `suppliers`."
+        ),
+    )
     quantity_in_stock = serializers.IntegerField(write_only=True, required=False, default=0, help_text="Initial opening stock quantity")
     warehouse_id = serializers.PrimaryKeyRelatedField(
         queryset=Warehouse.objects.all(),
@@ -483,12 +539,17 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
             'minimum_stock_level', 'low_stock_alert_unit', 'opening_stock',
             'status', 'organization', 'category', 'brand', 'created_by',
             'quantity_in_stock', 'warehouse_id', 'batches', 'bulk_discounts', 'unit_conversions', 'variants',
-            'images', 'primary_image_url',
+            'images', 'primary_image_url', 'supplier_ids', *SUPPLIER_AND_ARCHIVE_FIELDS,
         ]
         # opening_stock is filled from quantity_in_stock; visible is an internal flag.
         read_only_fields = ['id', 'visible', 'opening_stock', 'status', 'organization', 'created_by',
-                            'created_at', 'updated_at']
+                            'created_at', 'updated_at', *SUPPLIER_AND_ARCHIVE_READ_ONLY]
         extra_kwargs = {  # noqa: RUF012
+            'primary_supplier': {
+                'required': False, 'allow_null': True,
+                'help_text': "Vendor id of the main supplier, or null for none. It is also listed in "
+                             "`suppliers` with is_primary true.",
+            },
             'sku': {
                 'required': False, 'allow_blank': True, 'allow_null': True,
                 'help_text': "Unique in the organization. Leave out or blank to have one generated from the "
@@ -537,6 +598,16 @@ class ProductCreateSerializer(ProductUnitFieldsMixin, ProductImagesFieldsMixin, 
             if brand and getattr(brand, 'organization_id', None) != org.id:
                 raise serializers.ValidationError(
                     {'brand': 'Selected brand belongs to a different organization.'}
+                )
+
+            primary = attrs.get('primary_supplier')
+            if primary and primary.organization_id != org.id:
+                raise serializers.ValidationError(
+                    {'primary_supplier': 'Selected supplier belongs to a different organization.'}
+                )
+            if any(vendor.organization_id != org.id for vendor in attrs.get('supplier_ids') or []):
+                raise serializers.ValidationError(
+                    {'supplier_ids': 'A selected supplier belongs to a different organization.'}
                 )
 
             warehouse = attrs.get('warehouse_id')

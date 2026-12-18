@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -58,6 +59,7 @@ from core.applications.subscriptions.services.entitlements import (
     ensure_subscription_active,
 )
 from core.applications.vendors.services import load_vendor_for_organization
+from core.helper.org_time import organization_today
 from core.helper.enums import (
     InvoiceStatusChoices,
     PurchasePaymentStatusChoices,
@@ -131,6 +133,34 @@ def _validate_purchase_items_for_organization(
             item_data["discount"] = Decimal("0.00")
 
 
+# Statuses a plain create/edit may set. The rest have their own actions, which do the
+# work that goes with them: receiving goods (receive) and cancelling (cancel).
+_EDITABLE_STATUSES = (PurchaseStatusChoices.DRAFT, PurchaseStatusChoices.ORDERED)
+_STATUS_ACTIONS = {
+    PurchaseStatusChoices.PARTIALLY_RECEIVED: "POST /purchases/{id}/receive/",
+    PurchaseStatusChoices.RECEIVED: "POST /purchases/{id}/receive/",
+    PurchaseStatusChoices.CANCELLED: "POST /purchases/{id}/cancel/",
+}
+
+
+def _check_status_change(old: str | None, new: str, *, has_received: bool) -> None:
+    """Refuse a status a plain edit can't set, so no order is marked received or cancelled without the work."""
+    if new == old:
+        return
+    if new not in _EDITABLE_STATUSES:
+        action = _STATUS_ACTIONS.get(new)
+        hint = f" Use {action}." if action else ""
+        raise PurchaseValidationError(
+            f"A purchase order can't be set to '{new}' by editing it.{hint}",
+            detail={"status": new},
+        )
+    if old not in (None, *_EDITABLE_STATUSES) or (new == PurchaseStatusChoices.DRAFT and has_received):
+        raise PurchaseValidationError(
+            f"A purchase order that is '{old}' can't go back to '{new}'.",
+            detail={"status": new, "current_status": old},
+        )
+
+
 @transaction.atomic
 def create_purchase_order(
     *,
@@ -158,6 +188,9 @@ def create_purchase_order(
             "Warehouse does not belong to this organization.",
             detail={"warehouse": str(getattr(warehouse, "pk", warehouse))},
         )
+
+    if purchase_fields.get("status"):
+        _check_status_change(None, purchase_fields["status"], has_received=False)
 
     resolved_items = items_data or []
     _validate_purchase_items_for_organization(organization, resolved_items)
@@ -214,6 +247,8 @@ def update_purchase_order(
 
     old_status = purchase.status
     has_received = purchase.items.filter(quantity_received__gt=0).exists()
+    if update_fields.get("status"):
+        _check_status_change(old_status, update_fields["status"], has_received=has_received)
 
     if "vendor" in update_fields and update_fields["vendor"] != purchase.vendor:
         if has_received:
@@ -595,6 +630,7 @@ def create_purchase_return(
     actor: User,
     items: list[dict[str, Any]],
     reason: str = "",
+    return_date: date | None = None,
     audit_context: Any = None,
 ) -> PurchaseReturn:
     """
@@ -617,6 +653,15 @@ def create_purchase_return(
     if not items:
         raise PurchaseReturnError("At least one item must be provided for a supplier return.")
 
+    today = organization_today(purchase.organization)
+    if return_date is None:
+        return_date = today
+    elif return_date > today:
+        raise PurchaseReturnError(
+            "The return date can't be in the future.",
+            detail={"return_date": return_date.isoformat()},
+        )
+
     locked_items = {
         str(it.pk).replace("-", ""): it
         for it in purchase.items.select_for_update(of=('self',))
@@ -629,6 +674,7 @@ def create_purchase_return(
         purchase=purchase,
         returned_by=actor,
         reason=reason or "",
+        return_date=return_date,
         total_refund_amount=Decimal("0.00"),
     )
 
@@ -677,6 +723,7 @@ def create_purchase_return(
             purchase_item=p_item,
             batch=item_data.get("batch"),
             quantity=qty_to_return,
+            reason=(item_data.get("reason") or "").strip()[:255],
             unit_cost=unit_cost,
             line_total=line_total,
         )

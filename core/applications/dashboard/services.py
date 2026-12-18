@@ -57,6 +57,7 @@ from core.applications.invoice.models import Invoice
 from core.applications.invoice.models import InvoiceItem
 from core.applications.invoice.queryset import OUTSTANDING_STATUSES
 from core.applications.invoice.queryset import SALE_STATUSES
+from core.applications.invoice.queryset import balance_expression
 from core.applications.notification.audit import presenter as audit_presenter
 from core.applications.notification.models import AuditLog
 from core.applications.products.models import Product
@@ -446,7 +447,7 @@ def alerts(ctx: DashboardContext) -> dict:
         overdue = (
             _invoices(ctx)
             .filter(status__in=OUTSTANDING_STATUSES, due_date__lt=ctx.today)
-            .annotate(balance=ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY))
+            .annotate(balance=balance_expression())
             .filter(balance__gt=0)
         )
         summary = overdue.aggregate(count=Count("pk"), amount=Coalesce(Sum("balance"), Value(ZERO), output_field=MONEY))

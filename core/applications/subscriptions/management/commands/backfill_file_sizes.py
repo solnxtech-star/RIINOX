@@ -25,6 +25,7 @@ from core.applications.subscriptions.storage_tracking import size_field
 FILES = (
     ("products.ProductImage", "image", "product__organization_id"),
     ("users.Organization", "logo", "pk"),
+    ("warehouse.Warehouse", "logo", "organization_id"),
     ("invoice.DocumentTemplate", "file", "organization_id"),
     ("invoice.PurchaseInvoice", "supporting_document", "organization_id"),
     ("purchase.Purchase", "supporting_document", "organization_id"),

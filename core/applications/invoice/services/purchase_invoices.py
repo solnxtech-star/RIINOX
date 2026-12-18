@@ -8,6 +8,7 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.utils import timezone
 
 from core.applications.invoice.models import PurchaseInvoice
 from core.applications.invoice.models import PurchaseInvoiceItem
@@ -333,6 +334,64 @@ def create_or_update_purchase_invoice(
         },
     )
     return purchase_invoice
+
+
+@transaction.atomic
+def void_purchase_invoice(
+    purchase: Any,
+    invoice_id: Any,
+    *,
+    actor: Any,
+    reason: str,
+    audit_context: AuditContext | None = None,
+) -> PurchaseInvoice:
+    """
+    Void a supplier invoice recorded by mistake (wrong amounts, wrong supplier invoice).
+    Only while the purchase order has no live payments: reverse those first. The purchase
+    order, its received stock and its returns are untouched; a corrected supplier invoice
+    can then be recorded. Voiding one that is already void returns it unchanged.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise ValidationError({"reason": "Give a reason for voiding this supplier invoice."})
+    invoice = (
+        PurchaseInvoice.objects.select_for_update()
+        .filter(purchase=purchase, pk=invoice_id, organization=purchase.organization)
+        .first()
+    )
+    if invoice is None:
+        raise ValidationError({"invoice": "Supplier invoice not found on this purchase order."})
+    if invoice.status == InvoiceStatusChoices.CANCELLED:
+        return invoice
+    if purchase.payments.filter(is_voided=False).exists():
+        raise ValidationError({
+            "invoice": "This purchase order has payments. Reverse them first, then void the supplier invoice.",
+        })
+
+    before = {"status": invoice.status, "amount_paid": str(invoice.amount_paid)}
+    invoice.status = InvoiceStatusChoices.CANCELLED
+    invoice.voided_by = actor
+    invoice.voided_at = timezone.now()
+    invoice.void_reason = reason[:1000]
+    invoice.save(update_fields=["status", "voided_by", "voided_at", "void_reason", "updated_at"])
+
+    audit_record(
+        action=AuditAction.PURCHASE_INVOICE_VOIDED,
+        organization=purchase.organization,
+        actor=actor,
+        resource=invoice,
+        previous_values=before,
+        new_values={"status": invoice.status},
+        reason=invoice.void_reason,
+        context=audit_context,
+        metadata={
+            "purchase_number": purchase.purchase_number,
+            "invoice_number": invoice.invoice_number,
+            "vendor_invoice_number": invoice.vendor_invoice_number,
+            "total": str(invoice.total),
+        },
+    )
+    return invoice
 
 
 @transaction.atomic

@@ -1,6 +1,8 @@
 from decimal import Decimal
 from rest_framework import serializers
 from drf_spectacular.utils import extend_schema_field
+from core.applications.invoice.api.serializers.invoice_serializers import CreditNoteRefSerializer
+from core.applications.invoice.models import CreditNote
 from core.applications.sales.models import Sale, SaleItem, SaleReturn, SaleReturnItem
 from core.helper.serializer_fields import PaymentMethodField
 
@@ -63,9 +65,38 @@ class SaleItemCreateSerializer(serializers.ModelSerializer):
             'discount_type': {'required': False},
         }
 
+class SaleInvoiceLinkSerializer(serializers.Serializer):
+    """Schema only: the sale's current invoice."""
+
+    id = serializers.CharField()
+    invoice_number = serializers.CharField()
+    status = serializers.CharField()
+
+
+VOIDED_INVOICE_STATUS = "cancelled"
+
+
+def current_invoice(sale):
+    """
+    The sale's live invoice: the newest one that is not voided. A sale can have
+    several when an invoice was voided and corrected; if every one was voided,
+    the newest. None when the sale was never invoiced. Uses the prefetched
+    `invoices` when present (Sale.objects.with_details()).
+    """
+    invoices = sorted(sale.invoices.all(), key=lambda inv: inv.created_at, reverse=True)
+    live = [inv for inv in invoices if inv.status != VOIDED_INVOICE_STATUS]
+    return (live or invoices or [None])[0]
+
+
 class SaleSerializer(serializers.ModelSerializer):
     items = SaleItemSerializer(many=True, read_only=True)
     change_due = serializers.SerializerMethodField()
+    invoice_id = serializers.SerializerMethodField(
+        help_text="The sale's current invoice (the newest not voided). null when not invoiced.",
+    )
+    invoice = serializers.SerializerMethodField(
+        help_text="Same invoice with its number and status, for links. null when not invoiced.",
+    )
 
     class Meta:
         model = Sale
@@ -75,6 +106,7 @@ class SaleSerializer(serializers.ModelSerializer):
             'reference_number', 'due_date', 'billing_address', 'shipping_address',
             'subtotal', 'discount_amount', 'tax_amount', 'prices_include_tax', 'total', 'change_due', 'notes',
             'cancelled_at', 'cancelled_by', 'cancel_reason',
+            'invoice_id', 'invoice',
             'items', 'created_at'
         ]
         read_only_fields = [
@@ -86,6 +118,18 @@ class SaleSerializer(serializers.ModelSerializer):
     def get_change_due(self, obj) -> str:
         val = getattr(obj, "change_due", Decimal("0.00"))
         return f"{Decimal(str(val)):.2f}"
+
+    @extend_schema_field(serializers.CharField(allow_null=True))
+    def get_invoice_id(self, obj):
+        invoice = current_invoice(obj)
+        return str(invoice.pk) if invoice else None
+
+    @extend_schema_field(SaleInvoiceLinkSerializer(allow_null=True))
+    def get_invoice(self, obj):
+        invoice = current_invoice(obj)
+        if invoice is None:
+            return None
+        return {"id": str(invoice.pk), "invoice_number": invoice.invoice_number, "status": invoice.status}
 
 
 class SaleCancelSerializer(serializers.Serializer):
@@ -216,15 +260,24 @@ class SaleReturnSerializer(serializers.ModelSerializer):
     items = SaleReturnItemSerializer(many=True, read_only=True)
     requested_by_name = serializers.SerializerMethodField()
     reviewed_by_name = serializers.SerializerMethodField()
+    credit_note = serializers.SerializerMethodField(
+        help_text="The credit note issued when the return was completed. null while pending, "
+                  "rejected or cancelled, and for returns completed before credit notes existed.",
+    )
 
     class Meta:
         model = SaleReturn
         fields = [
             'id', 'original_sale', 'organization', 'return_reason', 'refund_amount', 'refund_method', 'status',
             'items', 'requested_by', 'requested_by_name', 'reviewed_by', 'reviewed_by_name', 'reviewed_at',
-            'rejection_reason', 'completed_at', 'created_at',
+            'rejection_reason', 'completed_at', 'credit_note', 'created_at',
         ]
         read_only_fields = fields
+
+    @extend_schema_field(CreditNoteRefSerializer(allow_null=True))
+    def get_credit_note(self, obj):
+        note = CreditNote.objects.filter(sale_return=obj).select_related("invoice").first()
+        return CreditNoteRefSerializer(note).data if note else None
 
     @staticmethod
     def _name(user):

@@ -56,6 +56,7 @@ from core.applications.invoice.models import InvoiceItem
 from core.applications.invoice.models import PurchaseInvoice
 from core.applications.invoice.queryset import OUTSTANDING_STATUSES
 from core.applications.invoice.queryset import SALE_STATUSES
+from core.applications.invoice.queryset import balance_expression
 from core.applications.payment.models import InvoicePayment
 from core.applications.products.models import Product
 from core.applications.purchase.models import Purchase
@@ -330,7 +331,7 @@ def _payment_status_and_methods(ctx: ReportContext) -> dict[str, Any]:
         total=Coalesce(
             Sum(
                 Case(
-                    When(total__gt=F("amount_paid"), then=F("total") - F("amount_paid")),
+                    When(total__gt=F("amount_paid") + F("credited_amount"), then=balance_expression()),
                     default=Value(ZERO),
                     output_field=MONEY,
                 )
@@ -566,7 +567,7 @@ def customer_report(ctx: ReportContext) -> dict[str, Any]:
             organization=ctx.organization,
             status__in=OUTSTANDING_STATUSES,
             customer__isnull=False,
-        ).filter(total__gt=F("amount_paid")),
+        ).filter(total__gt=F("amount_paid") + F("credited_amount")),
         "warehouse",
     )
     # Only the top 5 debtors are loaded; the total is one SQL sum (the per-customer sums add up to
@@ -574,12 +575,12 @@ def customer_report(ctx: ReportContext) -> dict[str, Any]:
     balance_rows = list(
         outstanding_invoices.values("customer_id", "customer__name")
         .annotate(
-            outstanding=Coalesce(Sum(F("total") - F("amount_paid")), Value(ZERO), output_field=MONEY)
+            outstanding=Coalesce(Sum(balance_expression()), Value(ZERO), output_field=MONEY)
         )
         .order_by("-outstanding", "customer__name")[:5]
     )
     total_outstanding = outstanding_invoices.aggregate(
-        total=Coalesce(Sum(F("total") - F("amount_paid")), Value(ZERO), output_field=MONEY)
+        total=Coalesce(Sum(balance_expression()), Value(ZERO), output_field=MONEY)
     )["total"]
     customer_ids = [row["customer_id"] for row in balance_rows[:5]]
     lifetime_sales_map = {

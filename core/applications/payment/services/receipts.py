@@ -109,7 +109,7 @@ def receive_invoice_payment(
         # The reference was taken between the check and the insert (another invoice).
         raise DuplicatePaymentReferenceError(detail={"reference": reference}) from exc
 
-    invoice.refresh_from_db(fields=["amount_paid", "status"])
+    invoice.refresh_from_db(fields=["amount_paid", "credited_amount", "status"])
     _sync_sale_payment_status(invoice)
 
     receipt = result.receipt
@@ -150,11 +150,17 @@ def _replay(invoice: Invoice, reference: str, method: str) -> ReceivedPayment | 
 
 
 def _sync_sale_payment_status(invoice: Invoice) -> None:
-    """A sale's payment status follows its invoice when the balance is paid later."""
+    """
+    A sale's payment status follows its invoice: paid later, a payment reversed, or a
+    credit note taking returned goods off what is owed.
+    """
     if not invoice.sale_id:
         return
     sale_model = apps.get_model("sales", "Sale")
     sale_model.objects.filter(pk=invoice.sale_id).update(
-        payment_status=payment_status(invoice.total, invoice.amount_paid),
+        payment_status=payment_status(invoice.total - invoice.credited_amount, invoice.amount_paid),
         updated_at=timezone.now(),
     )
+
+
+sync_sale_payment_status = _sync_sale_payment_status
