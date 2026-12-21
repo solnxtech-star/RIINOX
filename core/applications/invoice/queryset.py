@@ -67,6 +67,18 @@ ARCHIVABLE_STATUSES: Final = (_S.PAID, _S.CANCELLED)
 # Which invoices a list shows: the default hides archived ones.
 ArchiveScope = Literal["active", "archived", "all"]
 
+
+def balance_expression(prefix: str = "") -> ExpressionWrapper:
+    """
+    What the customer still owes on an invoice, in the database: total - amount_paid -
+    credited_amount (credit notes for returned goods). The one formula every list, total,
+    report and customer balance uses. `prefix` reaches it through a relation ("invoice__").
+    """
+    return ExpressionWrapper(
+        F(f"{prefix}total") - F(f"{prefix}amount_paid") - F(f"{prefix}credited_amount"),
+        output_field=MONEY,
+    )
+
 # Columns a list may be sorted by (PRD §47). Anything else is rejected, so an
 # arbitrary client-supplied string can never reach `order_by`.
 _ORDERING_EXPRESSIONS: Final = {
@@ -75,7 +87,7 @@ _ORDERING_EXPRESSIONS: Final = {
     "due_date": F("due_date"),
     "total": F("total"),
     "invoice_number": F("invoice_number"),
-    "balance_due": ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY),
+    "balance_due": balance_expression(),
 }
 ORDERING_FIELDS: Final = frozenset(_ORDERING_EXPRESSIONS)
 _NULLABLE_ORDERING_FIELDS: Final = frozenset({"issued_at", "due_date"})
@@ -377,9 +389,7 @@ class InvoiceQuerySet(auto_prefetch.QuerySet):
         property on purpose: Django sets annotations as attributes, and a
         read-only property of the same name would raise AttributeError.
         """
-        return self.annotate(
-            balance_due_amount=ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY)
-        )
+        return self.annotate(balance_due_amount=balance_expression())
 
     # Pagination
 
@@ -407,7 +417,7 @@ class InvoiceQuerySet(auto_prefetch.QuerySet):
         date, including partially paid ones. They come from the same single
         query.
         """
-        balance = ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY)
+        balance = balance_expression()
 
         aggregates: dict[str, Any] = {
             "agg_count": Count("pk"),

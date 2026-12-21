@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from core.applications.expenses.errors import ExpenseAlreadyVoid
 from core.applications.expenses.errors import ExpenseDateInFuture
+from core.applications.expenses.errors import ExpenseEditNotAllowed
 from core.applications.expenses.errors import ExpenseNotEditable
 from core.applications.expenses.models import Expense
 from core.applications.expenses.models import ExpenseSequence
@@ -123,10 +124,24 @@ def record_expense(*, organization, actor, data: ExpenseInput, audit_context=Non
     return expense
 
 
+def can_edit_expense(expense: Expense, actor) -> bool:
+    """The person who recorded it, or anyone who may void expenses (Owner and Administrator by default)."""
+    from core.applications.users.services import has_org_permission
+    from core.helper.enums import PermissionCode
+
+    if expense.status == ExpenseStatus.VOID:
+        return False
+    if expense.recorded_by_id is not None and expense.recorded_by_id == getattr(actor, "pk", None):
+        return True
+    return has_org_permission(actor, expense.organization, PermissionCode.VOID_EXPENSE)
+
+
 @transaction.atomic
 def update_expense(expense: Expense, *, actor, changes: dict[str, Any], audit_context=None) -> Expense:
-    """Edit descriptive fields only (see module docstring)."""
+    """Edit descriptive fields only (see module docstring). Only the recorder, or a VOID_EXPENSE holder."""
     expense = Expense.objects.select_for_update().get(pk=expense.pk)
+    if expense.status != ExpenseStatus.VOID and not can_edit_expense(expense, actor):
+        raise ExpenseEditNotAllowed(detail={"expense_id": str(expense.pk)})
     if expense.status == ExpenseStatus.VOID:
         raise ExpenseNotEditable(detail={"expense_id": str(expense.pk)})
 

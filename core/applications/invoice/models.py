@@ -122,6 +122,16 @@ class Invoice(TimeBasedModel):
         editable=False,
         help_text=_("Total received against this invoice. System-maintained."),
     )
+    credited_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        editable=False,
+        help_text=_(
+            "Taken off what the customer owes by credit notes (returned goods). Not money received: "
+            "balance due = total - amount_paid - credited_amount. System-maintained."
+        ),
+    )
     currency = models.CharField(
         max_length=10,
         blank=True,
@@ -133,6 +143,15 @@ class Invoice(TimeBasedModel):
         blank=True,
         editable=False,
         help_text=_("Set when a settled invoice is hidden from the default list. NULL otherwise."),
+    )
+    archived_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="+",
+        help_text=_("Who archived the invoice. Cleared on unarchive."),
     )
     voided_by = auto_prefetch.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -163,6 +182,16 @@ class Invoice(TimeBasedModel):
     )
     notes = models.TextField(blank=True, null=True)
     extra_data = models.JSONField(default=dict, blank=True, null=True)
+    last_emailed_at = models.DateTimeField(
+        null=True, blank=True, editable=False, help_text=_("When the invoice was last emailed to the customer."),
+    )
+    reminder_count = models.PositiveSmallIntegerField(
+        default=0, editable=False, help_text=_("Payment reminders emailed so far (manual and automatic)."),
+    )
+    auto_reminder_count = models.PositiveSmallIntegerField(
+        default=0, editable=False, help_text=_("Of those, how many were sent automatically (capped at 3)."),
+    )
+    last_reminded_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     objects = InvoiceManager()
 
@@ -232,6 +261,11 @@ class Invoice(TimeBasedModel):
                 name="invoice_paid_within_total",
             ),
             models.CheckConstraint(
+                condition=models.Q(credited_amount__gte=0)
+                & models.Q(credited_amount__lte=models.F("total") - models.F("amount_paid")),
+                name="invoice_credit_within_balance",
+            ),
+            models.CheckConstraint(
                 condition=(
                     models.Q(status=InvoiceStatusChoices.CANCELLED, voided_at__isnull=False)
                     | (
@@ -256,7 +290,7 @@ class Invoice(TimeBasedModel):
 
     @property
     def balance_due(self):
-        return self.total - self.amount_paid
+        return self.total - self.amount_paid - self.credited_amount
 
     @property
     def computed_subtotal(self):
@@ -696,3 +730,58 @@ class PurchaseInvoiceItem(TimeBasedModel):
 
     def __str__(self) -> str:
         return f"{self.product} (x{self.invoice_quantity})"
+
+class CreditNote(TimeBasedModel):
+    """
+    A numbered document (CN-000001) for goods a customer returned. Issued when a sale
+    return is completed. Its amount is first taken off what the customer still owed on
+    the invoice (`applied_amount`, added to Invoice.credited_amount); what is left over was
+    handed back as a refund (`refunded_amount`). applied + refunded = amount.
+    """
+
+    organization = auto_prefetch.ForeignKey(
+        "users.Organization", on_delete=models.CASCADE, related_name="credit_notes",
+    )
+    invoice = auto_prefetch.ForeignKey(
+        "invoice.Invoice", on_delete=models.PROTECT, related_name="credit_notes",
+        help_text=_("The invoice the returned goods were sold on."),
+    )
+    customer = auto_prefetch.ForeignKey(
+        "customers.Customer", on_delete=models.PROTECT, related_name="credit_notes",
+    )
+    sale_return = models.OneToOneField(
+        "sales.SaleReturn", on_delete=models.PROTECT, null=True, blank=True, related_name="credit_note",
+    )
+    credit_note_number = models.CharField(max_length=50)
+    issue_date = models.DateField(help_text=_("The organization's date when it was issued."))
+    currency = models.CharField(max_length=10, blank=True, default="")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    applied_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        help_text=_("Taken off the invoice's balance (what the customer still owed)."),
+    )
+    refunded_amount = models.DecimalField(
+        max_digits=12, decimal_places=2, default=0,
+        help_text=_("Handed back to the customer: the part the balance could not absorb."),
+    )
+    reason = models.TextField(blank=True, default="")
+    created_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="+",
+    )
+
+    class Meta(auto_prefetch.Model.Meta):
+        verbose_name = _("Credit Note")
+        verbose_name_plural = _("Credit Notes")
+        ordering = ["-created_at"]
+        constraints: ClassVar = [
+            models.UniqueConstraint(fields=["organization", "credit_note_number"],
+                                    name="unique_credit_note_number_per_org"),
+            models.CheckConstraint(
+                condition=models.Q(amount__gt=0, applied_amount__gte=0, refunded_amount__gte=0)
+                & models.Q(amount=models.F("applied_amount") + models.F("refunded_amount")),
+                name="credit_note_amounts_add_up",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.credit_note_number} for {self.invoice.invoice_number}"

@@ -1,7 +1,10 @@
+import uuid
+
 from rest_framework import viewsets, mixins, status
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter, OrderingFilter
 from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter
 from drf_spectacular.utils import extend_schema
 from drf_spectacular.utils import extend_schema_view
 from rest_framework.response import Response
@@ -32,7 +35,13 @@ from core.applications.products.api.serializers import (
     ProductVariantSerializer,
     ProductImageSerializer,
     ProductImageUpdateSerializer,
+    BatchCorrectionSerializer,
+    ProductBatchSerializer,
+    ProductStockSerializer,
+    StockPlaceSerializer,
+    StockRowSerializer,
 )
+from core.applications.products.stock import correct_batch, place_stock, stock_rows
 from core.applications.products.api.schemas import brand_schema, category_schema, product_schema
 from core.applications.products.api.schemas import product_image_schema
 from core.applications.products.api.permissions import (
@@ -118,6 +127,13 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         product_type = self.request.query_params.get("product_type")
         if product_type:
             qs = qs.filter(product_type=product_type)
+        supplier_param = self.request.query_params.get("supplier")
+        if supplier_param:
+            # Main or other supplier: the main one is always in `vendors` too.
+            try:
+                qs = qs.filter(vendors__id=uuid.UUID(str(supplier_param)))
+            except ValueError:
+                qs = qs.none()
         warehouse_param = self.request.query_params.get("warehouse")
         if warehouse_param:
             # EXISTS instead of a join + DISTINCT over every product column (same products).
@@ -168,6 +184,8 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         opening_location = serializer.validated_data.get("warehouse_id")
         if opening_location is not None:
             self.location_scope.require(opening_location)
+        for row in serializer.validated_data.get("opening_stock_rows") or []:
+            self.location_scope.require(row["warehouse_id"])
         product = serializer.save(created_by=self.request.user, organization=self.organization)
         audit_record(
             action=AuditAction.PRODUCT_CREATED,
@@ -250,6 +268,98 @@ class ProductViewSet(OrganizationScopedMixin, viewsets.ModelViewSet):
         instance = self.get_object()
         restore_product(product=instance, user=request.user)
         return Response({"detail": f"'{instance.name}' has been restored to active status."}, status=status.HTTP_200_OK)
+
+    # ------------------------------------------------------------------ #
+    # Stock by branch, variant, batch and storage area
+    # ------------------------------------------------------------------ #
+    @extend_schema(
+        tags=["Products"],
+        summary="Stock by branch, batch and storage area",
+        description=(
+            "What is held of this product, one row per branch / variant / batch, with the storage area it is "
+            "in (null when not placed) and the batch's expiry date. Only the caller's locations.\n\n"
+            "* `?warehouse=<uuid>`: one branch.\n"
+            "* `?include_empty=true`: also rows at 0.\n\n"
+            "`total` is the sum of the rows returned.\n\n**Permission:** `VIEW_INVENTORY`."
+        ),
+        parameters=[
+            OpenApiParameter("warehouse", OpenApiTypes.UUID, description="One branch."),
+            OpenApiParameter("include_empty", OpenApiTypes.BOOL, description="Include rows at 0."),
+        ],
+        responses={200: ProductStockSerializer},
+    )
+    @action(detail=True, methods=["get"])
+    def stock(self, request, pk=None, organization_id=None):
+        product = self._product_only()
+        warehouse_id = request.query_params.get("warehouse") or None
+        if warehouse_id:
+            try:
+                warehouse_id = uuid.UUID(warehouse_id)
+            except ValueError:
+                raise ValidationError({"warehouse": ["Not a valid branch id."]}) from None
+        rows = list(stock_rows(
+            product, scope=self.location_scope, warehouse_id=warehouse_id,
+            include_empty=_flag(request.query_params, "include_empty"),
+        ))
+        return Response(ProductStockSerializer({
+            "product_id": product.pk, "total": sum(row.quantity for row in rows), "rows": rows,
+        }).data)
+
+    @extend_schema(
+        tags=["Products"],
+        summary="Put stock in a storage area",
+        description=(
+            "Moves one stock row (`inventory_id` from GET .../stock/) to a storage area of the same branch, or "
+            "takes it out of one with `location_id: null`. Each product/variant/batch at a branch lives in one "
+            "storage area. Quantities don't change. Audited.\n\n"
+            "Errors: `404 STOCK_ROW_NOT_FOUND`; `400` if the storage area is in another branch or inactive.\n\n"
+            "**Permission:** `TRANSFER_STOCK`, and the branch must be one of the caller's."
+        ),
+        request=StockPlaceSerializer,
+        responses={200: StockRowSerializer},
+    )
+    @action(detail=True, methods=["post"], url_path="stock/place")
+    def place_stock(self, request, pk=None, organization_id=None):
+        product = self._product_only()
+        body = StockPlaceSerializer(data=request.data)
+        body.is_valid(raise_exception=True)
+        location = body.validated_data.get("location_id")
+        if location is not None and location.warehouse.organization_id != self.organization.pk:
+            raise ValidationError({"location_id": ["Storage area not found."]})
+        row = place_stock(
+            product, body.validated_data["inventory_id"], location=location, actor=request.user,
+            scope=self.location_scope, audit_context=AuditContext.from_request(request),
+        )
+        row = stock_rows(product, include_empty=True).get(pk=row.pk)
+        return Response(StockRowSerializer(row).data)
+
+    @extend_schema(
+        tags=["Products"],
+        summary="Correct a batch's number or expiry date",
+        description=(
+            "Fixes a mistyped batch number or expiry date. Send only what changes; `expiry_date: null` clears it. "
+            "The batch number must stay unique for the product. Old and new values go to the audit log. "
+            "Quantities change only through stock adjustments.\n\n"
+            "Errors: `404 BATCH_NOT_FOUND`; `400` for a blank or duplicate batch number.\n\n"
+            "**Permission:** `EDIT_PRODUCT`."
+        ),
+        request=BatchCorrectionSerializer,
+        responses={200: ProductBatchSerializer},
+    )
+    @action(detail=True, methods=["patch"], url_path=r"batches/(?P<batch_id>[0-9a-fA-F-]{32,36})")
+    def correct_batch(self, request, pk=None, batch_id=None, organization_id=None):
+        product = self._product_only()
+        body = BatchCorrectionSerializer(data=request.data, partial=True)
+        body.is_valid(raise_exception=True)
+        batch = correct_batch(
+            product, batch_id, changes=dict(body.validated_data), actor=request.user,
+            audit_context=AuditContext.from_request(request),
+        )
+        return Response(ProductBatchSerializer(batch).data)
+
+    def _product_only(self) -> Product:
+        """The product in the URL, without the list annotations (stock sums, prefetches)."""
+        return get_object_or_404(Product.objects.for_organization(self.organization), pk=self.kwargs["pk"])
 
     @extend_schema(
         tags=["Products"],

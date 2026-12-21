@@ -235,6 +235,14 @@ class Product(TimeBasedModel):
             "Leave empty to use the organization's default_tax_rate."
         ),
     )
+    tax_category = auto_prefetch.ForeignKey(
+        "business.TaxCategory",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="products",
+        help_text=_("Shared tax scheme. When set, it wins over tax_config and tax_rate."),
+    )
     track_inventory = models.BooleanField(
         default=True,
         help_text=_("Whether to enforce inventory ledger tracking for this product."),
@@ -303,6 +311,28 @@ class Product(TimeBasedModel):
         choices=ProductStatusChoices.choices,
         default=ProductStatusChoices.ACTIVE,
         help_text=_("Lifecycle status. Archived/discontinued products stay visible in historical records."),
+    )
+    archived_at = models.DateTimeField(
+        null=True, blank=True, editable=False,
+        help_text=_("When the product was last archived. Cleared on restore."),
+    )
+    archived_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True, blank=True, editable=False,
+        related_name="+",
+        help_text=_("Who last archived the product. Cleared on restore."),
+    )
+    archive_reason = models.CharField(
+        max_length=255, blank=True, default="", editable=False,
+        help_text=_("Why the product was archived. Cleared on restore."),
+    )
+    primary_supplier = auto_prefetch.ForeignKey(
+        "vendors.Vendor",
+        on_delete=models.SET_NULL,
+        null=True, blank=True,
+        related_name="primary_products",
+        help_text=_("The vendor this product is usually bought from. Other suppliers: Vendor.products_supplied."),
     )
     created_by = auto_prefetch.ForeignKey(
         settings.AUTH_USER_MODEL,

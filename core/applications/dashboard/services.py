@@ -49,6 +49,7 @@ from django.db.models.functions import Coalesce
 from django.db.models.functions import TruncDate
 from django.db.models.functions import TruncHour
 
+from core.applications.business.services import expiry_warning_days
 from core.applications.expenses.models import Expense
 from core.applications.inventory.models import Inventory
 from core.applications.inventory.models import InventoryLedgerEntry
@@ -57,6 +58,7 @@ from core.applications.invoice.models import Invoice
 from core.applications.invoice.models import InvoiceItem
 from core.applications.invoice.queryset import OUTSTANDING_STATUSES
 from core.applications.invoice.queryset import SALE_STATUSES
+from core.applications.invoice.queryset import balance_expression
 from core.applications.notification.audit import presenter as audit_presenter
 from core.applications.notification.models import AuditLog
 from core.applications.products.models import Product
@@ -446,7 +448,7 @@ def alerts(ctx: DashboardContext) -> dict:
         overdue = (
             _invoices(ctx)
             .filter(status__in=OUTSTANDING_STATUSES, due_date__lt=ctx.today)
-            .annotate(balance=ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY))
+            .annotate(balance=balance_expression())
             .filter(balance__gt=0)
         )
         summary = overdue.aggregate(count=Count("pk"), amount=Coalesce(Sum("balance"), Value(ZERO), output_field=MONEY))
@@ -476,7 +478,7 @@ def alerts(ctx: DashboardContext) -> dict:
         expiring = (
             batches.filter(
                 batch__expiry_date__gte=ctx.today,
-                batch__expiry_date__lte=ctx.today + timedelta(days=EXPIRY_WARNING_DAYS),
+                batch__expiry_date__lte=ctx.today + timedelta(days=expiry_warning_days(ctx.organization)),
             ).values("product").distinct().count()
         )
         if expired:
@@ -488,7 +490,7 @@ def alerts(ctx: DashboardContext) -> dict:
         if expiring:
             items.append(_alert(
                 "expiry_warning", "warning", "Expiry Warning",
-                f"{expiring} product{'s are' if expiring != 1 else ' is'} expiring within {EXPIRY_WARNING_DAYS} days",
+                f"{expiring} product{'s are' if expiring != 1 else ' is'} expiring within {expiry_warning_days(ctx.organization)} days",
                 expiring, None,
             ))
 

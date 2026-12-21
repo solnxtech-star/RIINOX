@@ -36,6 +36,20 @@ class PaymentExceedsBalanceError(PaymentValidationError):
     status_code = status.HTTP_409_CONFLICT
 
 
+class PaymentNotReversibleError(PaymentError):
+    """The payment can't be reversed (refunded money against it, or its invoice is void)."""
+
+    code = "PAYMENT_NOT_REVERSIBLE"
+    default_message = "This payment can't be reversed."
+    status_code = status.HTTP_409_CONFLICT
+
+
+class PaymentNotFoundError(PaymentError):
+    code = "PAYMENT_NOT_FOUND"
+    default_message = "Payment not found."
+    status_code = status.HTTP_404_NOT_FOUND
+
+
 class DuplicatePaymentReferenceError(PaymentError):
     """The reference already identifies a different payment."""
 

@@ -6,6 +6,7 @@ from functools import cached_property
 from typing import Any
 from typing import ClassVar
 
+from django.http import HttpResponse
 from django.http import StreamingHttpResponse
 from rest_framework import status
 from rest_framework import viewsets
@@ -40,6 +41,9 @@ from core.applications.invoice.api.serializers.invoice_serializers import (
     InvoiceDetailSerializer,
 )
 from core.applications.invoice.api.serializers.invoice_serializers import (
+    InvoiceEmailSerializer,
+)
+from core.applications.invoice.api.serializers.invoice_serializers import (
     InvoiceListFilterSerializer,
 )
 from core.applications.invoice.api.serializers.invoice_serializers import (
@@ -70,6 +74,9 @@ from core.applications.invoice.api.serializers.invoice_serializers import (
     invoice_context,
 )
 from core.applications.invoice.models import Invoice
+from core.applications.invoice.pdf import build_invoice_pdf
+from core.applications.invoice.pdf import pdf_filename
+from core.applications.invoice.services import delivery
 from core.applications.invoice.services import invoices as invoice_services
 from core.applications.invoice.services.ports import PERM_AUDIT_VIEW
 from core.applications.invoice.services.ports import PERM_INVOICE_ARCHIVE
@@ -157,6 +164,8 @@ class InvoiceViewSet(OrganizationScopedMixin, viewsets.GenericViewSet):
         "void_and_correct": InvoiceVoidAndCorrectSerializer,
         "archive": InvoiceArchiveSerializer,
         "unarchive": InvoiceUnarchiveSerializer,
+        "email": InvoiceEmailSerializer,
+        "remind": InvoiceEmailSerializer,
         "summary": InvoiceSummarySerializer,
         "audit": AuditTrailPageSerializer,
         "export": InvoiceListFilterSerializer,
@@ -439,3 +448,30 @@ class InvoiceViewSet(OrganizationScopedMixin, viewsets.GenericViewSet):
             **serializer.service_kwargs(),
         )
         return self._state(invoice)
+
+    # ------------------------------------------------------------------ #
+    # PDF, email, payment reminders
+    # ------------------------------------------------------------------ #
+
+    @action(detail=True, methods=["get"])
+    def pdf(self, request: Request, pk: str | None = None, *args: Any, **kwargs: Any) -> HttpResponse:
+        """The invoice as a PDF. `?download=1` saves it as a file instead of opening it."""
+        invoice = invoice_services.get_invoice(self.organization, pk, actor=request.user)
+        response = HttpResponse(build_invoice_pdf(invoice), content_type="application/pdf")
+        disposition = "attachment" if request.query_params.get("download") in ("1", "true") else "inline"
+        response["Content-Disposition"] = f'{disposition}; filename="{pdf_filename(invoice)}"'
+        return response
+
+    @action(detail=True, methods=["post"])
+    def email(self, request: Request, pk: str | None = None, *args: Any, **kwargs: Any) -> Response:
+        body = self._body().validated_data
+        delivery.email_invoice(self.organization, pk, to=body.get("to"), message=body.get("message", ""),
+                               **self._service_args())
+        return self._detail(Invoice(pk=pk))
+
+    @action(detail=True, methods=["post"])
+    def remind(self, request: Request, pk: str | None = None, *args: Any, **kwargs: Any) -> Response:
+        body = self._body().validated_data
+        delivery.send_payment_reminder(self.organization, pk, to=body.get("to"), message=body.get("message", ""),
+                                       **self._service_args())
+        return self._detail(Invoice(pk=pk))

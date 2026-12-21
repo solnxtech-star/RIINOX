@@ -40,7 +40,7 @@ def create_customer(
     phone: str = "",
     tax_id: str = "",
     credit_limit: Decimal | float | int = Decimal("0.00"),
-    payment_terms_days: int = 0,
+    payment_terms_days: int | None = None,
     status: str = CustomerStatus.ACTIVE,
     notes: str = "",
     metadata: dict[str, Any] | None = None,
@@ -59,8 +59,16 @@ def create_customer(
     if credit_limit_dec < Decimal("0.00"):
         raise ValidationError({"credit_limit": "Credit limit cannot be negative."})
 
+    # Not sent: the business's default terms (business settings). That default is the
+    # business's own decision, so it needs no credit permission; terms typed in do.
+    terms_from_default = payment_terms_days is None
+    if terms_from_default:
+        from core.applications.business.services import get_settings
+
+        payment_terms_days = get_settings(organization).default_payment_terms_days
+
     # Credit governance (PRD §26): Granting credit requires explicit permission
-    if credit_limit_dec > Decimal("0.00") or payment_terms_days > 0:
+    if credit_limit_dec > Decimal("0.00") or (payment_terms_days > 0 and not terms_from_default):
         if not has_org_permission(user, organization, PermissionCode.MANAGE_CUSTOMER_CREDIT):
             raise PermissionDenied("You do not have permission to grant customer credit limits or credit terms.")
 

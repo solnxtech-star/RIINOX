@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 
 from django.apps import apps
@@ -166,7 +167,10 @@ class BackfillDefaultLocationsTests(TestCase):
     def test_promotes_oldest_active_or_creates_main(self):
         with_locations = _org()
         oldest = create_warehouse(organization=with_locations, name="A", code="A")
-        create_warehouse(organization=with_locations, name="B", code="B")
+        newer = create_warehouse(organization=with_locations, name="B", code="B")
+        # Created in the same clock tick on fast machines (Windows' clock is coarse); the random
+        # UUID tie-break then picked either one. Make "oldest" unambiguous.
+        Warehouse.objects.filter(pk=newer.pk).update(created_at=oldest.created_at + timedelta(seconds=1))
 
         only_inactive = _org()
         retired = create_warehouse(organization=only_inactive, name="Old", code="MAIN")

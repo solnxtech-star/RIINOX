@@ -19,6 +19,27 @@ from core.helper.media import MediaHelper
 from core.helper.models import TimeBasedModel
 
 
+class PurchaseApprovalStatus(models.TextChoices):
+    NONE = "none", _("Not requested")
+    PENDING = "pending", _("Pending")
+    APPROVED = "approved", _("Approved")
+    REJECTED = "rejected", _("Rejected")
+
+
+class PurchaseSendChannel(models.TextChoices):
+    EMAIL = "email", _("Email")
+    WHATSAPP = "whatsapp", _("WhatsApp")
+    PHONE = "phone", _("Phone")
+    IN_PERSON = "in_person", _("In person")
+    OTHER = "other", _("Other")
+
+
+class SupplierResponse(models.TextChoices):
+    ACCEPTED = "accepted", _("Accepted")
+    DECLINED = "declined", _("Declined")
+    CHANGES_REQUESTED = "changes_requested", _("Changes requested")
+
+
 class Purchase(TimeBasedModel):
     objects = PurchaseQuerySet.as_manager()
 
@@ -156,6 +177,31 @@ class Purchase(TimeBasedModel):
         null=True,
         help_text=_("Internal notes about this purchase."),
     )
+
+    # Approval (approvals app) and dispatch to the supplier are separate steps, so a failed
+    # send never undoes an approval.
+    approval_status = models.CharField(
+        max_length=20,
+        choices=PurchaseApprovalStatus,
+        default=PurchaseApprovalStatus.NONE,
+        help_text=_("Latest approval request for this order: none, pending, approved or rejected."),
+    )
+    approved_amount = models.DecimalField(
+        max_digits=14, decimal_places=2, null=True, blank=True, editable=False,
+        help_text=_("Order total the approval covers. Raising the total past it needs a new approval."),
+    )
+    sent_at = models.DateTimeField(null=True, blank=True, help_text=_("When the order went to the supplier."))
+    sent_by = auto_prefetch.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="sent_purchases",
+    )
+    sent_via = models.CharField(max_length=20, choices=PurchaseSendChannel, blank=True, default="")
+    sent_to = models.CharField(max_length=254, blank=True, default="", help_text=_("Email it went to, if emailed."))
+    supplier_response = models.CharField(
+        max_length=20, choices=SupplierResponse, blank=True, default="",
+        help_text=_("How the supplier answered, as recorded by staff. Blank = no answer yet."),
+    )
+    supplier_responded_at = models.DateTimeField(null=True, blank=True)
+    supplier_response_note = models.TextField(blank=True, default="")
 
     class Meta(auto_prefetch.Model.Meta):
         verbose_name = _("Purchase")
@@ -376,6 +422,11 @@ class PurchaseReturn(TimeBasedModel):
         default="",
         help_text=_("Reason for returning goods to the supplier."),
     )
+    return_date = models.DateField(
+        null=True,
+        blank=True,
+        help_text=_("The day the goods actually went back to the supplier. Defaults to the day it was recorded."),
+    )
     total_refund_amount = models.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -437,6 +488,12 @@ class PurchaseReturnItem(TimeBasedModel):
     )
     quantity = models.PositiveIntegerField(
         help_text=_("Quantity returned in the purchase item's ordered unit."),
+    )
+    reason = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+        help_text=_("Why this line went back (e.g. 'Damaged in transit'). The return's own reason covers the rest."),
     )
     unit_cost = models.DecimalField(
         max_digits=12,

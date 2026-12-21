@@ -18,17 +18,19 @@ if TYPE_CHECKING:
 _reference = generate_reference
 
 
-
-def record_refund_for_return(sale_return: SaleReturn) -> Refund | None:
+def record_refund_for_return(sale_return: SaleReturn, amount: Decimal | None = None) -> Refund | None:
     """
     Record a Refund against a payment of the original sale's invoice (PRD §23,
-    §26). The refund can never exceed what that payment has left after earlier
-    refunds. Returns None when the sale was never paid (a credit sale): that
-    return needs a credit note, not a cash refund.
+    §26). `amount` defaults to the whole return; with a credit note it is only
+    the part the invoice's balance could not absorb. The refund can never exceed
+    what that payment has left after earlier refunds. Reversed payments are
+    skipped. Returns None when there is nothing to refund.
     """
-    refund_amount = sale_return.refund_amount
+    refund_amount = sale_return.refund_amount if amount is None else amount
+    if refund_amount <= Decimal("0.00"):
+        return None
     receipts = (
-        InvoicePayment.objects.filter(invoice__sale=sale_return.original_sale)
+        InvoicePayment.objects.filter(invoice__sale=sale_return.original_sale, is_voided=False)
         .select_related("payment")
         .order_by("pk")
     )

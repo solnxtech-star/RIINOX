@@ -5,6 +5,7 @@ from core.applications.invoice.services.ports import (
     SaleLineSnapshot,
     SaleSnapshot,
     UnitResolution,
+    _registry,
     register_invoice_ports,
 )
 
@@ -97,6 +98,13 @@ class TestInvoicePorts:
         pass
 
 
-@pytest.fixture(autouse=True, scope="session")
+@pytest.fixture(autouse=True, scope="package")
 def setup_test_invoice_ports():
+    # Only for the sales tests, and put back afterwards: as a session fixture it used to leave
+    # these fakes in place for every test that ran after the sales tests (invoices then never
+    # took stock, depending on test order).
+    previous = _registry.get("ports")
     register_invoice_ports(TestInvoicePorts())
+    yield
+    if previous is not None:
+        register_invoice_ports(previous)

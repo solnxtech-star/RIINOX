@@ -119,6 +119,8 @@ LOCAL_APPS = [
     "core.applications.customers",
     "core.applications.expenses",
     "core.applications.dashboard",
+    "core.applications.approvals",
+    "core.applications.business",
 ]
 # https://docs.djangoproject.com/en/dev/ref/settings/#installed-apps
 INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
@@ -478,6 +480,13 @@ SPECTACULAR_SETTINGS = {
     "SCHEMA_PATH_PREFIX": "/api/",
     "ENUM_NAME_OVERRIDES": {
         "ProductImportStatusEnum": "core.applications.products.models.ProductImportStatus",
+        "ApprovalActionEnum": "core.applications.approvals.models.ApprovalAction",
+        "TaxConfigEnum": "core.helper.enums.TaxConfigChoices",
+        "ApprovalAskActionEnum": "core.applications.approvals.models.ASK_FIRST_CHOICES",
+        "ApprovalStatusEnum": "core.applications.approvals.models.ApprovalStatus",
+        "PurchaseSendChannelEnum": "core.applications.purchase.models.PurchaseSendChannel",
+        "SupplierResponseEnum": "core.applications.purchase.models.SupplierResponse",
+        "PurchaseApprovalStatusEnum": "core.applications.purchase.models.PurchaseApprovalStatus",
     },
     "COMPONENT_SPLIT_REQUEST": True,
     "SWAGGER_UI_SETTINGS": {
@@ -659,6 +668,9 @@ CELERY_BEAT_SCHEDULE = {
     "notifications-expiring-batches": {"task": "notifications.scan_expiring_batches", "schedule": 6 * 60 * 60},
     "notifications-overdue-invoices": {"task": "notifications.scan_overdue_invoices", "schedule": 6 * 60 * 60},
     "sales-expire-idle-carts": {"task": "sales.expire_idle_carts", "schedule": 6 * 60 * 60},
+    # Automatic payment reminders (only organisations that switched them on). Each invoice is
+    # reminded at most once per its organisation's interval, so the 6-hour cadence is safe.
+    "invoices-automatic-reminders": {"task": "invoices.send_automatic_reminders", "schedule": 6 * 60 * 60},
     "retention-read-notifications": {"task": "notifications.purge_read_notifications", "schedule": 24 * 60 * 60},
     "retention-audit-logs": {"task": "notifications.purge_expired_audit_logs", "schedule": 24 * 60 * 60},
     # Search by photo: index any product photo whose upload job failed for good.

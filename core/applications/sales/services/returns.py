@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from core.applications.inventory.services import process_return_inventory_and_ledger
 from core.applications.notification import triggers as notification_triggers
-from core.applications.payment.services import record_refund_for_return
+from core.applications.sales.services.credit_notes import issue_credit_note_for_return
 from core.applications.sales.models import Sale, SaleItem, SaleReturn, SaleReturnItem
 from core.applications.notification.audit.action import AuditAction
 from core.applications.sales.services.audit import record_sale_return_audit_event
@@ -199,7 +199,8 @@ def _complete_return(sale_return: SaleReturn, sale_items: dict[Any, SaleItem], *
     sale_return.save(update_fields=["status", "reviewed_by", "reviewed_at", "completed_at", "updated_at"])
 
     process_return_inventory_and_ledger(sale_return)
-    record_refund_for_return(sale_return)
+    # Credit note: takes the return off what is still owed on the invoice, refunds the rest.
+    issue_credit_note_for_return(sale_return, actor=reviewer)
     record_sale_return_audit_event(sale_return, actor=reviewer)
     notification_triggers.refund_processed(sale_return, actor=reviewer)
 

@@ -115,6 +115,28 @@ class ExpenseAPITests(TestCase):
         self.assertEqual(self.client.put(detail, {}, format="json").status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
         self.assertEqual(self.client.delete(detail).status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
 
+    def test_only_the_recorder_or_owner_admin_can_edit(self):
+        accountant = UserFactory()
+        Membership.objects.create(user=accountant, organization=self.org,
+                                  role=self.org.roles.get(slug="accountant"))
+        mine = self._record(user=self.manager)
+        self.assertTrue(mine.data["can_edit"])
+        detail = f"{self.url}{mine.data['id']}/"
+
+        # Another member who can record expenses can't edit someone else's.
+        listed = self._as(accountant).get(f"{detail}")
+        self.assertFalse(listed.data["can_edit"])
+        response = self._as(accountant).patch(detail, {"title": "Changed"}, format="json")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.data)
+        self.assertEqual(response.data["code"], "EXPENSE_EDIT_NOT_ALLOWED")
+
+        # The recorder and the Owner can.
+        self.assertEqual(self._as(self.manager).patch(detail, {"title": "Diesel (50L)"}, format="json").status_code,
+                         status.HTTP_200_OK)
+        owner_view = self._as(self.owner).patch(detail, {"notes": "Checked"}, format="json")
+        self.assertEqual(owner_view.status_code, status.HTTP_200_OK, owner_view.data)
+        self.assertTrue(owner_view.data["can_edit"])
+
     def test_void_reverses_ledger_and_is_final(self):
         expense_id = self._record().data["id"]
         void_url = f"{self.url}{expense_id}/void/"

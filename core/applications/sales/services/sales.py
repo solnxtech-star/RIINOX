@@ -19,11 +19,15 @@ from core.applications.invoice.services.invoices import (
     issue_invoice_for_sale,
     load_active_customer,
 )
+from core.applications.business.services import check_discount, check_payment_methods
 from core.applications.payment.services import (
+    Tender,
     parse_payment,
+    parse_split_payment,
     payment_status,
     record_invoice_payment,
 )
+from core.applications.payment.services.payments import PaymentParseResult
 from core.applications.products.bulk_discounts import ZERO
 from core.applications.products.bulk_discounts import best_bulk_discount
 from core.applications.products.services import get_unit_multiplier
@@ -193,7 +197,8 @@ def _build_lines(
         raise SaleValidationError(msg, detail={"discount": str(discount)})
 
     if discount:
-        if any(line["_manual_discount"] for line in lines):
+        # A typed line discount that lost to the bulk rule isn't applied, so it doesn't block one.
+        if any(line["_manual_discount"] and not line["bulk_discount"] for line in lines):
             msg = "Give the discount on the sale or on its lines, not both."
             raise SaleValidationError(msg, detail={"discount": str(discount)})
         # A sale-wide discount comes off what is left after bulk discounts.
@@ -297,7 +302,12 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
 
     items_data = list(data.pop("items", []))
     payment_data = data.pop("payment", None)
+    split_data = data.pop("payments", None) or None
+    if payment_data and split_data:
+        msg = "Send either `payment` (one method) or `payments` (several methods), not both."
+        raise SaleValidationError(msg, detail={"payments": "conflicts with payment"})
     credit_approval_id = data.pop("credit_approval_id", None)
+    discount_approval_id = data.pop("discount_approval_id", None)
 
     # No customer = an anonymous counter sale to the organization's Walk-in Customer.
     if data.get("customer") is None:
@@ -350,7 +360,21 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
         data.pop("discount_amount", 0),
         data.pop("tax_amount", 0),
     )
-    payment_result = parse_payment(payment_data, totals["total"])
+    # Discounts given by hand (not automatic bulk ones) are capped by the business settings;
+    # above the cap a cashier needs an approval (business.services.check_discount).
+    given = totals["discount_amount"] - sum((line["bulk_discount"] for line in lines), Decimal(0))
+    check_discount(organization, actor, discount=given, subtotal=totals["subtotal"], approval_id=discount_approval_id)
+    if split_data:
+        split = parse_split_payment([dict(part) for part in split_data], totals["total"])
+        tenders = list(split.tenders)
+        payment_result = PaymentParseResult(split.amount, "", None, split.change_due)
+    else:
+        payment_result = parse_payment(payment_data, totals["total"])
+        tenders = (
+            [Tender(method=payment_result.method, amount=payment_result.amount, reference=payment_result.reference)]
+            if payment_result.amount > 0 else []
+        )
+    check_payment_methods(actor, organization, [tender.method for tender in tenders])
     paid_now = payment_result.amount
     if getattr(customer, "is_walk_in", False) and paid_now < totals["total"]:
         # Nobody to chase for the balance: walk-in sales are never on credit, not even
@@ -361,8 +385,6 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
             code="WALK_IN_MUST_PAY_IN_FULL",
             detail={"total": str(totals["total"]), "paid": str(paid_now)},
         )
-    method = payment_result.method
-    payment_reference = payment_result.reference
     change_due = payment_result.change_due
 
     data.pop("subtotal", None)
@@ -409,17 +431,22 @@ def create_sale(data: dict[str, Any], *, actor: Any = None) -> Sale:
     )
 
     payment_ref = None
-    if paid_now > 0:
+    # One line per method. A split payment's lines share a group id, and only the
+    # first counts toward the plan's monthly transaction limit.
+    tender_group = uuid.uuid4() if len(tenders) > 1 else None
+    for index, tender in enumerate(tenders):
         payment, _receipt = record_invoice_payment(
             invoice,
-            amount=paid_now,
-            method=method,
+            amount=tender.amount,
+            method=tender.method,
             actor=actor,
             currency=sale.currency,
-            reference=payment_reference or _reference("PAY", sale.sale_id),
+            reference=tender.reference or _reference("PAY", sale.sale_id),
             description=f"Payment for Sale {sale.sale_id}",
+            tender_group=tender_group,
+            counts_toward_plan=index == 0,
         )
-        payment_ref = payment.reference
+        payment_ref = payment_ref or payment.reference
 
     record_sale_audit_event(
         sale,

@@ -186,6 +186,16 @@ class InvoicePayment(TimeBasedModel):
         decimal_places=2,
         help_text=_("Remaining balance on the invoice immediately after this payment."),
     )
+    tender_group = models.UUIDField(
+        null=True,
+        blank=True,
+        db_index=True,
+        editable=False,
+        help_text=_(
+            "Set when one payment was made with several methods at once (e.g. part cash, part transfer): "
+            "every part is its own line with its own method, and they share this id."
+        ),
+    )
     pdf_file = models.FileField(
         upload_to=MediaHelper.get_image_upload_path,
         blank=True,
@@ -201,6 +211,7 @@ class InvoicePayment(TimeBasedModel):
         limit_choices_to={"memberships__role__slug": "admin"},
     )
     voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=500, blank=True, default="", help_text=_("Why the payment was reversed."))
     received_on = models.DateTimeField(auto_now_add=True)
 
     class Meta(auto_prefetch.Model.Meta):
@@ -328,6 +339,7 @@ class PurchasePayment(TimeBasedModel):
         limit_choices_to={"memberships__role__slug": "admin"},
     )
     voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=500, blank=True, default="", help_text=_("Why the payment was reversed."))
     received_on = models.DateTimeField(auto_now_add=True)
 
     class Meta(auto_prefetch.Model.Meta):

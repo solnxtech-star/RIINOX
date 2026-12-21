@@ -4,14 +4,13 @@ from decimal import Decimal
 from typing import Final
 
 from django.db.models import DecimalField
-from django.db.models import ExpressionWrapper
-from django.db.models import F
 from django.db.models import Sum
 from django.db.models.functions import Coalesce
 
 from core.applications.customers.models import Customer
 from core.applications.invoice.models import Invoice
 from core.applications.invoice.queryset import OUTSTANDING_STATUSES
+from core.applications.invoice.queryset import balance_expression
 
 CENT: Final = Decimal("0.01")
 MONEY: Final = DecimalField(max_digits=14, decimal_places=2)
@@ -37,7 +36,7 @@ def recalculate_customer_balance(customer: Customer) -> Decimal:
         status__in=OUTSTANDING_STATUSES,
     ).aggregate(
         owed=Coalesce(
-            Sum(ExpressionWrapper(F("total") - F("amount_paid"), output_field=MONEY)),
+            Sum(balance_expression()),
             Decimal("0.00"),
             output_field=MONEY,
         )

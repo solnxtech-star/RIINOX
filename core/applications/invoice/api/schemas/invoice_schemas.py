@@ -52,6 +52,9 @@ from core.applications.invoice.api.serializers.invoice_serializers import (
     InvoiceDetailSerializer,
 )
 from core.applications.invoice.api.serializers.invoice_serializers import (
+    InvoiceEmailSerializer,
+)
+from core.applications.invoice.api.serializers.invoice_serializers import (
     InvoiceListFilterSerializer,
 )
 from core.applications.invoice.api.serializers.invoice_serializers import (
@@ -1025,5 +1028,64 @@ and `archived_at` set to `null`.
         request=InvoiceUnarchiveSerializer,
         responses=_responses(status.HTTP_200_OK, InvoiceStateSerializer, "The invoice's new state."),
         examples=[OpenApiExample("Unarchive", value={}, request_only=True)],
+    ),
+    pdf=extend_schema(
+        tags=_TAGS,
+        summary="Invoice PDF",
+        description=_doc(
+            """
+The invoice as an A4 PDF with the business's logo (the branch's, else the
+organisation's), contact details, header and footer text. Drafts are marked
+DRAFT and voided invoices VOID.
+
+Opens in the browser by default; add `?download=1` to save it as a file.
+""",
+            PERM_INVOICE_VIEW,
+        ),
+        parameters=[OpenApiParameter("download", str, description="`1` to download instead of open.")],
+        responses={(200, "application/pdf"): OpenApiTypes.BINARY},
+    ),
+    email=extend_schema(
+        tags=_TAGS,
+        summary="Email the invoice to the customer",
+        description=_doc(
+            """
+Emails the invoice PDF to the customer's email on the invoice, or to `to` if
+given. `message` adds a short note. Replies go to the organisation's email.
+
+- Drafts and voided invoices can't be sent: `409 INVOICE_NOT_SENDABLE`.
+- No email on the invoice and no `to`: `400 NO_RECIPIENT_EMAIL`.
+- At most 10 emails per invoice per day: `429 TOO_MANY_EMAILS`.
+- The mail provider failed: `502 EMAIL_NOT_SENT`; nothing is recorded, try again.
+
+**Response `200`:** the invoice detail, with `last_emailed_at` set.
+""",
+            PERM_INVOICE_VIEW,
+        ),
+        request=InvoiceEmailSerializer,
+        responses=_responses(status.HTTP_200_OK, InvoiceDetailSerializer, "The invoice."),
+        examples=[OpenApiExample("Email", value={"message": "Thanks for your order."}, request_only=True)],
+    ),
+    remind=extend_schema(
+        tags=_TAGS,
+        summary="Send a payment reminder",
+        description=_doc(
+            """
+Emails the customer a reminder of the balance still due, with the invoice
+attached. Only for invoices that are confirmed, partially paid or overdue
+with something left to pay; otherwise `409 INVOICE_NOT_SENDABLE`.
+
+Same `to`, `message` and limits as *Email the invoice*. Automatic reminders
+are an organisation setting (`invoice_reminders_enabled`,
+`invoice_reminder_interval_days`); a manual reminder also resets their clock.
+
+**Response `200`:** the invoice detail, with `reminder_count` and
+`last_reminded_at` updated.
+""",
+            PERM_INVOICE_VIEW,
+        ),
+        request=InvoiceEmailSerializer,
+        responses=_responses(status.HTTP_200_OK, InvoiceDetailSerializer, "The invoice."),
+        examples=[OpenApiExample("Remind", value={}, request_only=True)],
     ),
 )

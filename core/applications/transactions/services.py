@@ -29,6 +29,9 @@ class TransactionData:
     notes: Optional[str] = None
     # The location (Warehouse or its id) the event happened at (PRD §35).
     location: Optional[Any] = None
+    # False for corrections (payment reversals): undoing a mistake must not use up, or be
+    # blocked by, the plan's monthly transaction allowance.
+    counts_toward_plan: bool = True
 
 
 @dataclass(frozen=True)
@@ -61,7 +64,8 @@ def create_transaction(data: TransactionData) -> Transaction:
     # Count it against the monthly allowance. At the limit this raises PLAN_LIMIT_REACHED and,
     # inside atomic(), the insert above is undone too. Nothing is locked: the count is added
     # after commit (see consume_transaction_usage), so a shop's tills don't take turns.
-    consume_transaction_usage(data.organization)
+    if data.counts_toward_plan:
+        consume_transaction_usage(data.organization)
     return created
 
 
@@ -252,6 +256,49 @@ def record_payment_financial_entries(
         ),
     ]
     return create_financial_entries(transaction_record, entries)
+
+
+def record_payment_reversal_financial_entries(
+    payment: Any,
+    transaction_record: Transaction,
+    *,
+    supplier: bool,
+) -> list[FinancialLedgerEntry]:
+    """
+    The mirror image of a recorded payment, when it is reversed.
+    - Customer payment: Debit ACCOUNTS_RECEIVABLE, Credit CASH_BANK (the customer owes it again).
+    - Supplier payment: Debit CASH_BANK, Credit ACCOUNTS_PAYABLE (we owe the supplier again).
+    """
+    amount = quantize_money(payment.amount, field="payment amount")
+    if amount <= Decimal("0.00"):
+        return []
+    debit, credit = (
+        (AccountNameChoices.CASH_BANK, AccountNameChoices.ACCOUNTS_PAYABLE)
+        if supplier
+        else (AccountNameChoices.ACCOUNTS_RECEIVABLE, AccountNameChoices.CASH_BANK)
+    )
+    return create_financial_entries(transaction_record, [
+        FinancialEntryData(account_name=debit, debit=amount),
+        FinancialEntryData(account_name=credit, credit=amount),
+    ])
+
+
+def record_refund_paid_out_financial_entries(
+    amount: Decimal,
+    transaction_record: Transaction,
+) -> list[FinancialLedgerEntry]:
+    """
+    Money handed back to a customer for a return (the part a credit note could not take
+    off what they still owed). The return itself already credited ACCOUNTS_RECEIVABLE;
+    paying it out clears that: Debit ACCOUNTS_RECEIVABLE, Credit CASH_BANK.
+    """
+    amount = quantize_money(amount, field="refund amount")
+    if amount <= Decimal("0.00"):
+        return []
+    return create_financial_entries(transaction_record, [
+        FinancialEntryData(account_name=AccountNameChoices.ACCOUNTS_RECEIVABLE, debit=amount),
+        FinancialEntryData(account_name=AccountNameChoices.CASH_BANK, credit=amount),
+    ])
 
 
 def record_sale_cancellation_financial_entries(

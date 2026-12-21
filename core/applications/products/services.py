@@ -10,10 +10,13 @@ from typing import Any
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.db import transaction
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied
 
 from core.applications.inventory.services import StockTarget
 from core.applications.inventory.services import create_opening_stock
+from core.applications.business.services import get_settings as get_business_settings
+from core.applications.products.stock import apply_opening_rows, check_opening_rows
 from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.services import record as audit_record
 from core.applications.products.models import NO_STOCK_CODE_TYPES
@@ -72,6 +75,9 @@ class ProductRelationsInput:
     bulk_discounts: list[dict[str, Any]] | None = None
     unit_conversions: list[dict[str, Any]] | None = None
     variants: list[dict[str, Any]] | None = None
+    # Opening stock per branch / variant / batch / storage area (products.stock.OpeningRow).
+    # Instead of quantity_in_stock + warehouse, not with them.
+    opening_rows: list[Any] | None = None
 
 
 def _validate_relation_cost_permissions(
@@ -168,6 +174,34 @@ def _validate_product_tenant_references(
             {"brand": "Selected brand belongs to a different organization."}
         )
 
+    primary = product_fields.get("primary_supplier")
+    if primary and getattr(primary, "organization_id", None) != organization.id:
+        raise ValidationError(
+            {"primary_supplier": "Selected supplier belongs to a different organization."}
+        )
+    for vendor in product_fields.get("supplier_ids") or []:
+        if getattr(vendor, "organization_id", None) != organization.id:
+            raise ValidationError(
+                {"supplier_ids": "A selected supplier belongs to a different organization."}
+            )
+
+
+_UNSET = object()
+
+
+def _sync_suppliers(product: Product, suppliers: Any) -> None:
+    """
+    Other suppliers live on Vendor.products_supplied (product.vendors). The primary
+    supplier is always one of them, so a vendor's product list includes it.
+    `suppliers` _UNSET means "not sent": keep the other suppliers as they are.
+    """
+    if suppliers is not _UNSET:
+        product.vendors.set(list(suppliers or []))
+    if product.primary_supplier_id:
+        product.vendors.add(product.primary_supplier_id)
+    # The viewset preloads `vendors`; drop that copy so the response shows the new list.
+    getattr(product, "_prefetched_objects_cache", {}).pop("vendors", None)
+
 
 # ---------------------------------------------------------------------------
 # SKUs
@@ -191,7 +225,10 @@ def generate_sku(organization: Organization, name: str) -> str:
     e.g. 'CC5-7K2Q9M'. Ambiguous characters (0/O, 1/I/L) are left out so it can be
     read aloud or typed from a label.
     """
-    prefix = _sku_prefix(name)
+    from core.applications.business.services import get_settings
+
+    # The business's own prefix (business settings), else the name's initials.
+    prefix = get_settings(organization).sku_prefix or _sku_prefix(name)
     for _attempt in range(SKU_ATTEMPTS):
         candidate = f"{prefix}-{''.join(secrets.choice(SKU_ALPHABET) for _ in range(6))}"
         if not Product.objects.filter(organization=organization, sku=candidate).exists():
@@ -332,6 +369,7 @@ def create_product(
         bulk_discounts=product_fields.pop("bulk_discounts", None),
         unit_conversions=product_fields.pop("unit_conversions", None),
         variants=product_fields.pop("variants", None),
+        opening_rows=product_fields.pop("opening_rows", None),
     )
 
     _validate_product_permissions(
@@ -341,6 +379,7 @@ def create_product(
         product_fields=product_fields,
     )
     _validate_product_tenant_references(organization, product_fields)
+    suppliers = product_fields.pop("supplier_ids", _UNSET)
 
     if resolved_relations.quantity_in_stock > 0 and not resolved_relations.warehouse:
         raise ValidationError(
@@ -365,12 +404,30 @@ def create_product(
         auto_sku = False
         sku_value = None
     else:
-        auto_sku = not sku
-        if not auto_sku:
+        business = get_business_settings(organization)
+        auto_sku = not sku and business.auto_generate_sku
+        if sku:
             _assert_sku_free(organization, sku)
-        sku_value = sku or generate_sku(organization, product_fields.get("name", ""))
-    # `opening_stock` records what the product started with; it always matches the ledger entry below.
-    product_fields["opening_stock"] = resolved_relations.quantity_in_stock
+        # With automatic SKUs switched off (business settings), a product without one stays without.
+        sku_value = sku or (generate_sku(organization, product_fields.get("name", "")) if auto_sku else None)
+        if "minimum_stock_level" not in product_fields:
+            product_fields["minimum_stock_level"] = business.default_minimum_stock_level
+    opening_rows = list(resolved_relations.opening_rows or [])
+    if opening_rows and resolved_relations.quantity_in_stock > 0:
+        raise ValidationError({"opening_stock_rows": "Send opening_stock_rows or quantity_in_stock, not both."})
+    variant_skus = {v.get("sku") for v in resolved_relations.variants or [] if v.get("sku")}
+    rows_total = check_opening_rows(
+        opening_rows,
+        track_inventory=product_fields.get("track_inventory", True) and product_type not in NO_STOCK_CODE_TYPES,
+        track_batches=bool(product_fields.get("track_batches", False)),
+        variant_skus=variant_skus or None,
+    )
+    for row in opening_rows:
+        if getattr(row.warehouse, "organization_id", None) != organization.id:
+            raise ValidationError({"opening_stock_rows": "A branch belongs to a different organization."})
+
+    # `opening_stock` records what the product started with; it always matches the ledger entries below.
+    product_fields["opening_stock"] = rows_total or resolved_relations.quantity_in_stock
 
     product = Product(
         organization=organization,
@@ -382,6 +439,7 @@ def create_product(
     _save_new_product(product, auto_sku=auto_sku)
 
     _sync_product_nested_relations(product, resolved_relations, is_create=True)
+    _sync_suppliers(product, suppliers)
 
     if resolved_relations.quantity_in_stock > 0 and resolved_relations.warehouse:
         create_opening_stock(
@@ -390,6 +448,8 @@ def create_product(
             quantity=resolved_relations.quantity_in_stock,
             user=created_by,
         )
+    if opening_rows:
+        apply_opening_rows(product, opening_rows, user=created_by)
 
     consume_usage(organization, UsageMetric.PRODUCTS)
     return product
@@ -424,6 +484,7 @@ def update_product(
         existing_product=product,
     )
     _validate_product_tenant_references(organization, product_fields)
+    suppliers = product_fields.pop("supplier_ids", _UNSET)
 
     product_fields.pop("opening_stock", None)  # history: set once at creation
     new_type = product_fields.get("product_type") or product.product_type
@@ -457,6 +518,7 @@ def update_product(
     product.save()
 
     _sync_product_nested_relations(product, resolved_relations, is_create=False)
+    _sync_suppliers(product, suppliers)
 
     return product
 
@@ -489,7 +551,14 @@ def archive_product(
 
     was_active = product.status != ProductStatusChoices.ARCHIVED
     product.status = ProductStatusChoices.ARCHIVED
-    product.save(update_fields=["status", "updated_at"])
+    update_fields = ["status", "updated_at"]
+    if was_active:
+        # Archiving an already-archived product keeps the original who/when/why.
+        product.archived_at = timezone.now()
+        product.archived_by = user
+        product.archive_reason = (reason or "")[:255]
+        update_fields += ["archived_at", "archived_by", "archive_reason"]
+    product.save(update_fields=update_fields)
 
     if was_active:
         release_usage(product.organization, UsageMetric.PRODUCTS)
@@ -533,7 +602,10 @@ def restore_product(
         consume_usage(product.organization, UsageMetric.PRODUCTS)
 
     product.status = ProductStatusChoices.ACTIVE
-    product.save(update_fields=["status", "updated_at"])
+    product.archived_at = None
+    product.archived_by = None
+    product.archive_reason = ""
+    product.save(update_fields=["status", "archived_at", "archived_by", "archive_reason", "updated_at"])
 
     if user:
         audit_record(

@@ -29,6 +29,9 @@ class ProductPermission(BaseTenantPermission):
         "destroy": PermissionCode.ARCHIVE_PRODUCT,
         "archive": PermissionCode.ARCHIVE_PRODUCT,
         "restore": PermissionCode.EDIT_PRODUCT,
+        "stock": PermissionCode.VIEW_INVENTORY,
+        "place_stock": PermissionCode.TRANSFER_STOCK,
+        "correct_batch": PermissionCode.EDIT_PRODUCT,
     }
     default_permission: str = PermissionCode.VIEW_PRODUCTS
 

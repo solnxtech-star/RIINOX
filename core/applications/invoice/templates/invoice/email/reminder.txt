@@ -1,0 +1,13 @@
+{% autoescape off %}Hello {{ customer_name }},
+
+This is a friendly reminder that {{ balance_due }} is still due on invoice {{ invoice_number }}{% if days_overdue %}, which was due on {{ due_date|date:"j M Y" }} ({{ days_overdue }} day{{ days_overdue|pluralize }} ago){% else %}, due on {{ due_date|date:"j M Y" }}{% endif %}.
+
+The invoice is attached. If you have already paid, thank you, and please ignore this message.
+{% if message %}
+{{ message }}
+{% endif %}
+{{ organization_name }}{% if organization_phone %}
+{{ organization_phone }}{% endif %}{% if organization_email %}
+{{ organization_email }}{% endif %}
+{% if footer_text %}
+{{ footer_text }}{% endif %}{% endautoescape %}

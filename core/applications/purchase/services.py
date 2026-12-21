@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -24,6 +25,8 @@ from django.db.models.functions import Coalesce
 from django.db.models.functions import Greatest
 from django.utils import timezone
 
+from core.applications.approvals import services as approvals
+from core.applications.business.services import get_settings as get_business_settings
 from core.applications.inventory.services import (
     InsufficientStock,
     process_purchase_return_inventory_and_ledger,
@@ -58,6 +61,7 @@ from core.applications.subscriptions.services.entitlements import (
     ensure_subscription_active,
 )
 from core.applications.vendors.services import load_vendor_for_organization
+from core.helper.org_time import organization_today
 from core.helper.enums import (
     InvoiceStatusChoices,
     PurchasePaymentStatusChoices,
@@ -131,6 +135,34 @@ def _validate_purchase_items_for_organization(
             item_data["discount"] = Decimal("0.00")
 
 
+# Statuses a plain create/edit may set. The rest have their own actions, which do the
+# work that goes with them: receiving goods (receive) and cancelling (cancel).
+_EDITABLE_STATUSES = (PurchaseStatusChoices.DRAFT, PurchaseStatusChoices.ORDERED)
+_STATUS_ACTIONS = {
+    PurchaseStatusChoices.PARTIALLY_RECEIVED: "POST /purchases/{id}/receive/",
+    PurchaseStatusChoices.RECEIVED: "POST /purchases/{id}/receive/",
+    PurchaseStatusChoices.CANCELLED: "POST /purchases/{id}/cancel/",
+}
+
+
+def _check_status_change(old: str | None, new: str, *, has_received: bool) -> None:
+    """Refuse a status a plain edit can't set, so no order is marked received or cancelled without the work."""
+    if new == old:
+        return
+    if new not in _EDITABLE_STATUSES:
+        action = _STATUS_ACTIONS.get(new)
+        hint = f" Use {action}." if action else ""
+        raise PurchaseValidationError(
+            f"A purchase order can't be set to '{new}' by editing it.{hint}",
+            detail={"status": new},
+        )
+    if old not in (None, *_EDITABLE_STATUSES) or (new == PurchaseStatusChoices.DRAFT and has_received):
+        raise PurchaseValidationError(
+            f"A purchase order that is '{old}' can't go back to '{new}'.",
+            detail={"status": new, "current_status": old},
+        )
+
+
 @transaction.atomic
 def create_purchase_order(
     *,
@@ -159,6 +191,9 @@ def create_purchase_order(
             detail={"warehouse": str(getattr(warehouse, "pk", warehouse))},
         )
 
+    if purchase_fields.get("status"):
+        _check_status_change(None, purchase_fields["status"], has_received=False)
+
     resolved_items = items_data or []
     _validate_purchase_items_for_organization(organization, resolved_items)
 
@@ -176,6 +211,9 @@ def create_purchase_order(
         item = PurchaseItem(purchase=purchase, **item_data)
         item.clean()
         item.save()
+
+    if purchase.status == PurchaseStatusChoices.ORDERED:
+        approvals.require_purchase_approval(purchase, doing="ordered")
 
     audit_record(
         action=AuditAction.PURCHASE_ORDER_CREATED,
@@ -214,6 +252,8 @@ def update_purchase_order(
 
     old_status = purchase.status
     has_received = purchase.items.filter(quantity_received__gt=0).exists()
+    if update_fields.get("status"):
+        _check_status_change(old_status, update_fields["status"], has_received=has_received)
 
     if "vendor" in update_fields and update_fields["vendor"] != purchase.vendor:
         if has_received:
@@ -253,6 +293,11 @@ def update_purchase_order(
             item = PurchaseItem(purchase=purchase, **item_data)
             item.clean()
             item.save()
+
+    # A new total withdraws a pending approval request, or outgrows an approval.
+    approvals.purchase_changed(purchase, actor=actor)
+    if old_status != purchase.status and purchase.status == PurchaseStatusChoices.ORDERED:
+        approvals.require_purchase_approval(purchase, doing="ordered")
 
     audit_action = (
         AuditAction.PURCHASE_ORDER_APPROVED
@@ -356,6 +401,8 @@ def cancel_purchase_order(
         ]
     )
 
+    approvals.purchase_cancelled(purchase, actor=actor)
+
     if hasattr(purchase, "purchase_invoices"):
         for inv in purchase.purchase_invoices.exclude(status=InvoiceStatusChoices.CANCELLED):
             inv.status = InvoiceStatusChoices.CANCELLED
@@ -403,6 +450,9 @@ def receive_purchase_order(
             "Cannot receive goods against a cancelled purchase order.",
             detail={"purchase_id": str(purchase.pk)},
         )
+    if purchase.status == PurchaseStatusChoices.DRAFT:
+        # Goods arriving against an unsent draft would skip its approval.
+        approvals.require_purchase_approval(purchase, doing="received")
 
     if not items_received:
         raise PurchaseReceiveError("At least one item must be provided to receive goods.")
@@ -464,6 +514,15 @@ def receive_purchase_order(
             expiry_date=received_item_data.get("expiry_date"),
             cost_price=base_unit_cost,
         )
+        if (
+            item.product.track_batches
+            and (batch is None or batch.expiry_date is None)
+            and get_business_settings(purchase.organization).receiving_requires_expiry
+        ):
+            raise PurchaseReceiveError(
+                f"{item.product.name} is tracked by batch: give the expiry date (business settings require it).",
+                detail={"item_id": raw_item_id, "product_id": str(item.product_id)},
+            )
 
         movement_lines.append(
             {
@@ -595,6 +654,7 @@ def create_purchase_return(
     actor: User,
     items: list[dict[str, Any]],
     reason: str = "",
+    return_date: date | None = None,
     audit_context: Any = None,
 ) -> PurchaseReturn:
     """
@@ -617,6 +677,15 @@ def create_purchase_return(
     if not items:
         raise PurchaseReturnError("At least one item must be provided for a supplier return.")
 
+    today = organization_today(purchase.organization)
+    if return_date is None:
+        return_date = today
+    elif return_date > today:
+        raise PurchaseReturnError(
+            "The return date can't be in the future.",
+            detail={"return_date": return_date.isoformat()},
+        )
+
     locked_items = {
         str(it.pk).replace("-", ""): it
         for it in purchase.items.select_for_update(of=('self',))
@@ -629,6 +698,7 @@ def create_purchase_return(
         purchase=purchase,
         returned_by=actor,
         reason=reason or "",
+        return_date=return_date,
         total_refund_amount=Decimal("0.00"),
     )
 
@@ -677,6 +747,7 @@ def create_purchase_return(
             purchase_item=p_item,
             batch=item_data.get("batch"),
             quantity=qty_to_return,
+            reason=(item_data.get("reason") or "").strip()[:255],
             unit_cost=unit_cost,
             line_total=line_total,
         )
@@ -844,7 +915,16 @@ def get_purchase_available_actions(purchase: Purchase) -> list[str]:
     if not has_received:
         actions.extend(["edit", "cancel", "delete"])
 
-    if not all_received:
+    # Approval, then dispatch: separate steps (approvals app, purchase.dispatch).
+    approved = approvals.purchase_approval_satisfied(purchase)
+    if purchase.status == PurchaseStatusChoices.DRAFT and not approved and purchase.approval_status != "pending":
+        actions.append("submit_for_approval")
+    if purchase.status in (PurchaseStatusChoices.DRAFT, PurchaseStatusChoices.ORDERED) and approved:
+        actions.append("send_to_supplier")
+    if purchase.sent_at is not None:
+        actions.append("record_supplier_response")
+
+    if not all_received and (purchase.status != PurchaseStatusChoices.DRAFT or approved):
         actions.append("receive_goods")
 
     actions.append("record_purchase_invoice")

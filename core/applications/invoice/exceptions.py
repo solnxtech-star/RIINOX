@@ -115,6 +115,30 @@ class ApprovalRequiredError(DocumentError):
     status_code = status.HTTP_403_FORBIDDEN
 
 
+class InvoiceNotSendableError(DocumentError):
+    code = "INVOICE_NOT_SENDABLE"
+    default_message = "This invoice can't be sent in its current state."
+    status_code = status.HTTP_409_CONFLICT
+
+
+class NoRecipientEmailError(DocumentError):
+    code = "NO_RECIPIENT_EMAIL"
+    default_message = "The customer has no email address. Add one to the customer, or enter an address to send to."
+    status_code = status.HTTP_400_BAD_REQUEST
+
+
+class TooManyEmailsError(DocumentError):
+    code = "TOO_MANY_EMAILS"
+    default_message = "This invoice has been emailed too many times today. Try again tomorrow."
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+
+
+class EmailNotSentError(DocumentError):
+    code = "EMAIL_NOT_SENT"
+    default_message = "The email could not be sent. Nothing was recorded; try again shortly."
+    status_code = status.HTTP_502_BAD_GATEWAY
+
+
 class CreditLimitExceededError(DocumentError):
     code = "CREDIT_LIMIT_EXCEEDED"
     default_message = (

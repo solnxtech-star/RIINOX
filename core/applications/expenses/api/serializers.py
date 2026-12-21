@@ -30,6 +30,9 @@ class ExpenseSerializer(serializers.ModelSerializer):
     category_display = serializers.CharField(source="get_category_display", read_only=True)
     recorded_by = _UserRefSerializer(read_only=True, allow_null=True)
     voided_by = _UserRefSerializer(read_only=True, allow_null=True)
+    can_edit = serializers.SerializerMethodField(
+        help_text="Whether the signed-in member may edit it: the person who recorded it, or Owner/Administrator.",
+    )
 
     class Meta:
         model = Expense
@@ -37,9 +40,15 @@ class ExpenseSerializer(serializers.ModelSerializer):
             "id", "expense_number", "status", "category", "category_display", "title",
             "amount", "currency", "expense_date", "payment_method", "paid_to", "reference",
             "notes", "location", "recorded_by", "created_at", "updated_at",
-            "voided_by", "voided_at", "void_reason",
+            "voided_by", "voided_at", "void_reason", "can_edit",
         ]
         read_only_fields = fields
+
+    def get_can_edit(self, expense) -> bool:
+        from core.applications.expenses.services import can_edit_expense
+
+        request = self.context.get("request")
+        return bool(request) and can_edit_expense(expense, request.user)
 
 
 class ExpenseCreateSerializer(serializers.Serializer):

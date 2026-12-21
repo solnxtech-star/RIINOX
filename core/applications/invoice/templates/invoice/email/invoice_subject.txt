@@ -1,0 +1,1 @@
+{% autoescape off %}Invoice {{ invoice_number }} from {{ organization_name }}{% endautoescape %}

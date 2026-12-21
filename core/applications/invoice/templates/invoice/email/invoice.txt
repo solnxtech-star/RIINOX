@@ -1,0 +1,16 @@
+{% autoescape off %}Hello {{ customer_name }},
+
+Please find attached invoice {{ invoice_number }} from {{ organization_name }}.
+
+Total: {{ total }}
+Balance due: {{ balance_due }}
+Due date: {{ due_date|date:"j M Y" }}
+{% if message %}
+{{ message }}
+{% endif %}
+Thank you for your business.
+{{ organization_name }}{% if organization_phone %}
+{{ organization_phone }}{% endif %}{% if organization_email %}
+{{ organization_email }}{% endif %}
+{% if footer_text %}
+{{ footer_text }}{% endif %}{% endautoescape %}

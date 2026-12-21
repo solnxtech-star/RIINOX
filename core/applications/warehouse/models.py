@@ -6,6 +6,7 @@ from django.utils.translation import gettext_lazy as _
 from core.applications.warehouse.queryset import StockLocationQuerySet
 from core.applications.warehouse.queryset import WarehouseQuerySet
 from core.helper.enums import LocationType
+from core.helper.media import MediaHelper
 from core.helper.models import TimeBasedModel
 
 
@@ -39,6 +40,24 @@ class Warehouse(TimeBasedModel):
         null=True,
         help_text=_("Physical address of the warehouse."),
     )
+    city = models.CharField(max_length=100, blank=True, default="", help_text=_("City or town, e.g. 'Ikeja'."))
+    state = models.CharField(
+        max_length=100, blank=True, default="",
+        help_text=_("State or region, from the organization's country (same list as the organization's state)."),
+    )
+    phone = models.CharField(
+        max_length=20, blank=True, default="",
+        help_text=_("Branch phone in international format, e.g. '+2348031234567'."),
+    )
+    email = models.EmailField(blank=True, default="", help_text=_("Branch contact email."))
+    logo = models.ImageField(
+        upload_to=MediaHelper.get_image_upload_path,
+        blank=True,
+        null=True,
+        help_text=_("Branch logo. Empty: documents use the organization's logo."),
+    )
+    # Bytes, recorded at upload for the plan's storage limit (subscriptions.storage_tracking).
+    logo_size = models.BigIntegerField(null=True, blank=True, editable=False)
     manager = auto_prefetch.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

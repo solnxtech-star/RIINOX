@@ -1,3 +1,4 @@
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 
 from core.applications.inventory.models import InventoryLedgerEntry
@@ -9,6 +10,9 @@ from core.applications.purchase.models import (
     PurchaseReturn,
     PurchaseReturnItem,
 )
+from core.applications.approvals.api.serializers import person
+from core.applications.approvals.services import purchase_rule
+from core.applications.purchase.models import PurchaseSendChannel, SupplierResponse
 from core.applications.purchase.services import get_purchase_available_actions
 from core.helper.enums import InvoiceTypeChoices
 from core.helper.serializer_fields import PaymentMethodField
@@ -22,6 +26,12 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
     unit_multiplier = serializers.SerializerMethodField()
     received_value = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     ordered_value = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    quantity_returned = serializers.SerializerMethodField(
+        help_text="Already sent back to the supplier, over all returns (ordered unit).",
+    )
+    quantity_returnable = serializers.SerializerMethodField(
+        help_text="Still allowed in a new return: received minus returned. Use as the max in the return form.",
+    )
 
     class Meta:
         model = PurchaseItem
@@ -38,6 +48,8 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
             "unit_multiplier",
             "quantity_ordered",
             "quantity_received",
+            "quantity_returned",
+            "quantity_returnable",
             "purchase_cost",
             "discount",
             "received_value",
@@ -55,6 +67,13 @@ class PurchaseItemSerializer(serializers.ModelSerializer):
             "quantity_received",
             "created_at",
         ]
+
+    def get_quantity_returned(self, obj) -> int:
+        # Uses the prefetched `return_items` (Purchase.objects.with_details()).
+        return sum(row.quantity for row in obj.return_items.all())
+
+    def get_quantity_returnable(self, obj) -> int:
+        return max((obj.quantity_received or 0) - self.get_quantity_returned(obj), 0)
 
     def get_variant_name(self, obj) -> str | None:
         return obj.variant.name if obj.variant else None
@@ -113,6 +132,35 @@ class PurchaseItemUpdateSerializer(PurchaseItemCreateSerializer):
     pass
 
 
+class PurchaseApprovalRefSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    status = serializers.CharField()
+    amount = serializers.CharField()
+    requested_by = serializers.DictField(allow_null=True)
+    requested_at = serializers.CharField()
+    reviewer = serializers.DictField(allow_null=True)
+    decided_at = serializers.CharField(allow_null=True)
+    rejection_reason = serializers.CharField(allow_null=True)
+
+
+class PurchaseSubmitSerializer(serializers.Serializer):
+    note = serializers.CharField(required=False, allow_blank=True, max_length=1000,
+                                 help_text="Why this order is needed; shown to the decider.")
+
+
+class PurchaseSendSerializer(serializers.Serializer):
+    via = serializers.ChoiceField(choices=PurchaseSendChannel.choices,
+                                  help_text="email sends the PDF; the others record that staff sent it themselves.")
+    to = serializers.EmailField(required=False, allow_blank=True,
+                                help_text="Email only. Defaults to the supplier's email.")
+    message = serializers.CharField(required=False, allow_blank=True, max_length=1000)
+
+
+class SupplierResponseSerializer(serializers.Serializer):
+    response = serializers.ChoiceField(choices=SupplierResponse.choices)
+    note = serializers.CharField(required=False, allow_blank=True, max_length=1000,
+                                 help_text="Required for changes_requested.")
+
 class PurchaseSerializer(serializers.ModelSerializer):
     items = PurchaseItemSerializer(
         many=True,
@@ -166,6 +214,13 @@ class PurchaseSerializer(serializers.ModelSerializer):
             "(2) total_value if any goods have been received, (3) ordered_value if unreceived."
         ),
     )
+    approval_required = serializers.SerializerMethodField(
+        help_text="True when the business's approval rule applies at this order's current total.",
+    )
+    approval_request = serializers.SerializerMethodField(
+        help_text="The latest approval request for this order (who asked, who decided, when, why rejected).",
+    )
+    sent_by_name = serializers.SerializerMethodField()
     available_actions = serializers.SerializerMethodField(
         help_text=(
             "Backend-computed list of valid UI actions for this purchase order's current lifecycle state "
@@ -207,12 +262,34 @@ class PurchaseSerializer(serializers.ModelSerializer):
             "ordered_value",
             "balance_due",
             "available_actions",
+            "approval_status",
+            "approval_required",
+            "approved_amount",
+            "approval_request",
+            "sent_at",
+            "sent_via",
+            "sent_to",
+            "sent_by_name",
+            "supplier_response",
+            "supplier_responded_at",
+            "supplier_response_note",
             "notes",
             "items",
             "created_at",
             "updated_at",
         ]
         read_only_fields = [
+            "approval_status",
+            "approval_required",
+            "approved_amount",
+            "approval_request",
+            "sent_at",
+            "sent_via",
+            "sent_to",
+            "sent_by_name",
+            "supplier_response",
+            "supplier_responded_at",
+            "supplier_response_note",
             "id",
             "purchase_number",
             "status",
@@ -248,6 +325,31 @@ class PurchaseSerializer(serializers.ModelSerializer):
 
     def get_available_actions(self, obj) -> list[str]:
         return get_purchase_available_actions(obj)
+
+    def get_approval_required(self, obj) -> bool:
+        return purchase_rule(obj) is not None
+
+    @extend_schema_field(PurchaseApprovalRefSerializer(allow_null=True))
+    def get_approval_request(self, obj) -> dict | None:
+        requests = sorted(obj.approval_requests.all(), key=lambda r: r.created_at, reverse=True)
+        if not requests:
+            return None
+        latest = requests[0]
+        return {
+            "id": str(latest.pk),
+            "status": latest.status,
+            "amount": str(latest.amount),
+            "requested_by": person(latest.requested_by),
+            "requested_at": latest.created_at.isoformat(),
+            "reviewer": person(latest.decided_by),
+            "decided_at": latest.decided_at.isoformat() if latest.decided_at else None,
+            "rejection_reason": latest.rejection_reason or None,
+        }
+
+    def get_sent_by_name(self, obj) -> str | None:
+        if not obj.sent_by:
+            return None
+        return getattr(obj.sent_by, "name", None) or obj.sent_by.email
 
 
 class PurchaseCreateSerializer(serializers.ModelSerializer):
@@ -297,6 +399,13 @@ class PurchaseCreateSerializer(serializers.ModelSerializer):
             "discount": {
                 "required": False,
                 "help_text": "Optional global order-level discount (defaults to 0.00). Also automatically synchronized when a Supplier Invoice is recorded.",
+            },
+            "status": {
+                "help_text": (
+                    "Only 'draft' or 'ordered' can be sent here (back to 'draft' only before any goods "
+                    "arrive). 'partially_received'/'received' come from POST .../receive/ and 'cancelled' "
+                    "from POST .../cancel/; sending them is a 400."
+                ),
             },
         }
 
@@ -676,6 +785,10 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             "recorded_by",
             "recorded_by_name",
             "is_voided",
+            "voided_at",
+            "voided_by",
+            "voided_by_name",
+            "void_reason",
             "received_on",
             "created_at",
         ]
@@ -686,6 +799,13 @@ class PurchasePaymentSerializer(serializers.ModelSerializer):
             return None
         return getattr(obj.recorded_by, "name", None) or obj.recorded_by.email
 
+    voided_by_name = serializers.SerializerMethodField()
+
+    def get_voided_by_name(self, obj) -> str | None:
+        if not obj.voided_by:
+            return None
+        return getattr(obj.voided_by, "name", None) or obj.voided_by.email
+
 
 class PurchaseReturnItemCreateSerializer(serializers.Serializer):
     purchase_item = serializers.UUIDField(help_text="UUID of the PurchaseItem being returned.")
@@ -695,6 +815,13 @@ class PurchaseReturnItemCreateSerializer(serializers.Serializer):
         allow_null=True,
         help_text="Optional UUID of the ProductBatch being returned.",
     )
+    reason = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+        max_length=255,
+        help_text="Why this line goes back, e.g. 'Damaged in transit'. Optional.",
+    )
 
 
 class PurchaseReturnCreateSerializer(serializers.Serializer):
@@ -702,7 +829,12 @@ class PurchaseReturnCreateSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         default="",
-        help_text="Reason for returning the goods to the supplier.",
+        help_text="Reason for the whole return. Optional when each line has its own reason.",
+    )
+    return_date = serializers.DateField(
+        required=False,
+        allow_null=True,
+        help_text="Day the goods actually went back (YYYY-MM-DD). Not in the future. Defaults to today.",
     )
     items = PurchaseReturnItemCreateSerializer(
         many=True,
@@ -727,6 +859,7 @@ class PurchaseReturnItemSerializer(serializers.ModelSerializer):
             "batch",
             "batch_number",
             "quantity",
+            "reason",
             "unit_cost",
             "line_total",
             "created_at",
@@ -754,6 +887,7 @@ class PurchaseReturnSerializer(serializers.ModelSerializer):
             "returned_by",
             "returned_by_name",
             "reason",
+            "return_date",
             "total_refund_amount",
             "items",
             "created_at",

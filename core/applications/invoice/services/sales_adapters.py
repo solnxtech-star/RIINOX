@@ -129,12 +129,14 @@ def cancel_sale_for_invoice(invoice: Invoice, *, actor: Any, reason: str) -> Non
 
 def invoice_has_payments(invoice: Invoice) -> bool:
     """
-    True if any payment record is attached to the invoice. Deliberately
-    conservative: a payment that was later refunded still blocks a void, so the
-    money trail is reversed through the payments flow rather than hidden by a
-    void.
+    True if the invoice still carries money records: a live (not reversed) payment,
+    or credit notes taken off its balance. A payment that was refunded still blocks
+    a void, so the money trail is undone through the payments flow (reverse the
+    payment) rather than hidden by a void. Reversed payments no longer count.
     """
-    return InvoicePayment.objects.filter(invoice=invoice).exists()
+    if invoice.credited_amount and invoice.credited_amount > 0:
+        return True
+    return InvoicePayment.objects.filter(invoice=invoice, is_voided=False).exists()
 
 
 def refresh_customer_balance(customer: Customer) -> None:

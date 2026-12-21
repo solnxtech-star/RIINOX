@@ -30,9 +30,15 @@ class AuditAction:
     INVOICE_ARCHIVED = "invoice.archived"
     INVOICE_UNARCHIVED = "invoice.unarchived"
     INVOICE_PAYMENT_RECORDED = "invoice.payment_recorded"
+    INVOICE_PAYMENT_REVERSED = "invoice.payment_reversed"
+    INVOICE_CREDIT_NOTE_ISSUED = "invoice.credit_note_issued"
+    INVOICE_EMAILED = "invoice.emailed"
+    INVOICE_REMINDER_SENT = "invoice.reminder_sent"
 
     # Product Events
     PRODUCT_CREATED = "product.created"
+    PRODUCT_BATCH_CORRECTED = "product.batch_corrected"
+    INVENTORY_STOCK_PLACED = "inventory.stock_placed"
     PRODUCT_UPDATED = "product.updated"
     PRODUCT_ARCHIVED = "product.archived"
     PRODUCT_RESTORED = "product.restored"
@@ -51,9 +57,26 @@ class AuditAction:
     PURCHASE_ORDER_CANCELLED = "purchase_order.cancelled"
     PURCHASE_ORDER_DELETED = "purchase_order.deleted"
     PURCHASE_PAYMENT_RECORDED = "purchase_order.payment_recorded"
+    PURCHASE_PAYMENT_REVERSED = "purchase_order.payment_reversed"
     PURCHASE_RETURN_CREATED = "purchase_return.created"
     PURCHASE_INVOICE_RECORDED = "purchase_invoice.recorded"
     PURCHASE_INVOICE_VOIDED = "purchase_invoice.voided"
+    PURCHASE_ORDER_SENT = "purchase_order.sent"
+    PURCHASE_ORDER_SUPPLIER_RESPONDED = "purchase_order.supplier_responded"
+
+    # Approval Events
+    APPROVAL_REQUESTED = "approval.requested"
+    APPROVAL_APPROVED = "approval.approved"
+    APPROVAL_REJECTED = "approval.rejected"
+    APPROVAL_CANCELLED = "approval.cancelled"
+    APPROVAL_RULE_UPDATED = "approval_rule.updated"
+
+    # Business settings
+    BUSINESS_SETTINGS_UPDATED = "organization.business_settings_updated"
+    DOCUMENT_NUMBERING_UPDATED = "organization.numbering_updated"
+    TAX_CATEGORY_CREATED = "tax_category.created"
+    TAX_CATEGORY_UPDATED = "tax_category.updated"
+    TAX_CATEGORY_DELETED = "tax_category.deleted"
 
     # Sales Events
     SALES_ORDER_CREATED = "sales_order.created"

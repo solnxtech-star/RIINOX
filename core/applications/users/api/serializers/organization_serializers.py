@@ -223,10 +223,12 @@ class OrganizationSerializer(serializers.ModelSerializer):
             "business_types",
             "primary_business_type",
             "registration_number",
+            "tax_id",
             "default_tax_rate",
             "prices_include_tax",
             "state",
             "address",
+            "postal_code",
             "phone",
             "email",
             "staff_size",
@@ -235,6 +237,15 @@ class OrganizationSerializer(serializers.ModelSerializer):
             "timezone",
             "domain",
             "logo",
+            # Document branding: everything the update endpoint accepts must read back here.
+            "header_text",
+            "footer_text",
+            "invoice_template",
+            "receipt_template",
+            "quote_template",
+            "credit_note_template",
+            "invoice_reminders_enabled",
+            "invoice_reminder_interval_days",
             "plan",
             "is_active",
             "created_at",
@@ -366,6 +377,8 @@ class OrganizationUpdateSerializer(OrganizationProfileValidationMixin, serialize
             "receipt_template",
             "quote_template",
             "credit_note_template",
+            "invoice_reminders_enabled",
+            "invoice_reminder_interval_days",
         ]
         extra_kwargs = {
             # Onboarding requires these; editing must not be a way to blank them.

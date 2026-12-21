@@ -75,8 +75,9 @@ class CustomerCreateSerializer(serializers.ModelSerializer):
     )
     payment_terms_days = serializers.IntegerField(
         required=False,
-        default=0,
         min_value=0,
+        help_text="Leave out to use the business default (business settings). Sending a value above 0 "
+                  "needs MANAGE_CUSTOMER_CREDIT.",
     )
 
     class Meta:
