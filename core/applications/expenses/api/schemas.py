@@ -108,7 +108,9 @@ expense_schema = extend_schema_view(
             "`amount`, `location` and `payment_method` are already in the ledger, so sending them is a `400`: "
             "void the expense and record a new one instead. A voided expense can't be edited "
             "(`409 EXPENSE_NOT_EDITABLE`). Every change is audit-logged with old and new values.\n\n"
-            "**Permission:** `RECORD_EXPENSE`."
+            "**Permission:** `RECORD_EXPENSE`, and the caller must be the person who recorded it or hold "
+            "`VOID_EXPENSE` (Owner / Admin); otherwise `403 EXPENSE_EDIT_NOT_ALLOWED`. Each expense's "
+            "`can_edit` says whether to show the edit button."
         ),
         request=ExpenseUpdateSerializer,
         responses={200: ExpenseSerializer},

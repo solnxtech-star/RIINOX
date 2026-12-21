@@ -4,8 +4,8 @@ organization only stores the settings it changed (NotificationSetting); every
 other event uses the defaults below.
 
 `triggered=False` marks events the settings screen can configure but nothing
-emits yet, because the feature behind them doesn't exist (sales orders,
-recording failed customer payments). The API reports it so the UI can say so.
+emits yet, because the feature behind them doesn't exist (sales orders).
+Failed Transaction is sent when a recorded customer payment is reversed. The API reports it so the UI can say so.
 """
 
 from __future__ import annotations
@@ -85,7 +85,8 @@ EVENTS: dict[str, EventSpec] = {
                   "A sale's total reaches the threshold.", ("owner", "manager"),
                   options={"threshold": (int, 500_000, 1, 10**12, "Sale total (in the business currency) that counts as large.")}),
         EventSpec(FAILED_TRANSACTION, SALES, "Failed Transaction",
-                  "A customer payment failed.", ("manager", "accountant"), triggered=False),
+                  "A recorded customer payment was reversed (a transfer that never landed, a failed POS "
+                  "payment).", ("manager", "accountant")),
         EventSpec(REFUND, SALES, "Refunds",
                   "A sale return / refund was processed.", ("manager",), default_email=False),
         EventSpec(OVERDUE_PAYMENT, SALES, "Overdue Payment",
@@ -100,10 +101,11 @@ EVENTS: dict[str, EventSpec] = {
                   "A team member's role or branch access changed.", ("owner", "administrator"),
                   branch_scoped=False, mandatory_for_roles=("owner", "administrator")),
         EventSpec(PENDING_APPROVAL, OPERATIONS, "Pending Approvals",
-                  "A stock adjustment or a return is waiting for approval.",
+                  "A stock adjustment, return, purchase order, credit-limit override or discount is waiting "
+                  "for approval. Purchase orders, credit and discounts go to the people who may approve them.",
                   ("owner", "administrator", "manager", "inventory-manager", "sales-manager"),
                   group_message="{count} requests are waiting for your approval",
-                  group_link={"resource": "inventory/adjustments", "query": {}}),
+                  group_link={"resource": "approvals", "query": {}}),
         EventSpec(APPROVAL_DECISION, OPERATIONS, "Approval decisions",
                   "A request was approved or rejected. The requester is always told.", ("inventory-manager",)),
         # Only sent when imports run on the background worker; goes to the person who started it.

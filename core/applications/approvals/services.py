@@ -47,6 +47,7 @@ from core.applications.approvals.models import (
     ApprovalRule,
     ApprovalStatus,
 )
+from core.applications.notification import triggers
 from core.applications.notification.audit.action import AuditAction
 from core.applications.notification.audit.services import record as audit_record
 from core.applications.users import services as user_services
@@ -174,6 +175,22 @@ def can_decide(user: Any, request: ApprovalRequest, *, scope: LocationScope | No
     return may_decide(user, organization, request.action)
 
 
+def deciders(request: ApprovalRequest) -> list[Any]:
+    """Users who may decide `request` (same rules as may_decide), before branch access and
+    the requester are taken out; the notification dispatcher applies both."""
+    from django.db.models import Q
+
+    organization = request.organization
+    members = Membership.objects.effective().filter(organization=organization, user__is_active=True)
+    owner = Q(role__slug=OWNER_SLUG, role__is_system=True)
+    role_ids = _po_approver_role_ids(organization) if request.action == ApprovalAction.PURCHASE_ORDER else frozenset()
+    if role_ids:
+        members = members.filter(owner | Q(role_id__in=role_ids))
+    else:
+        members = members.granting(PermissionCode.APPROVE_REQUESTS)
+    return [membership.user for membership in members.select_related("user")]
+
+
 def allowed_actions(user: Any, request: ApprovalRequest, *, scope: LocationScope | None = None) -> list[str]:
     if request.status != ApprovalStatus.PENDING:
         return []
@@ -273,6 +290,7 @@ def submit_purchase(purchase: Any, *, actor: Any, note: str = "", audit_context:
     purchase.approved_amount = None
     purchase.save(update_fields=["approval_status", "approved_amount", "updated_at"])
     _audit(AuditAction.APPROVAL_REQUESTED, request, actor, audit_context)
+    triggers.approval_requested(request)
     return request
 
 
@@ -344,6 +362,7 @@ def ask(
         note=(note or "").strip(), details=details, requested_by=actor,
     )
     _audit(AuditAction.APPROVAL_REQUESTED, request, actor, audit_context)
+    triggers.approval_requested(request)
     return request
 
 
@@ -457,6 +476,7 @@ def approve(organization: Any, request_id: Any, *, actor: Any, note: str = "", a
     request.save()
     _set_purchase_status(request, PurchaseApprovalStatus.APPROVED, request.amount)
     _audit(AuditAction.APPROVAL_APPROVED, request, actor, audit_context)
+    triggers.approval_decided(request, actor=actor, approved=True)
     return request
 
 
@@ -476,6 +496,7 @@ def reject(organization: Any, request_id: Any, *, actor: Any, reason: str, audit
     request.save()
     _set_purchase_status(request, PurchaseApprovalStatus.REJECTED, None)
     _audit(AuditAction.APPROVAL_REJECTED, request, actor, audit_context, reason=reason)
+    triggers.approval_decided(request, actor=actor, approved=False)
     return request
 
 
@@ -485,6 +506,7 @@ def _withdraw(request: ApprovalRequest, *, actor: Any, reason: str, audit_contex
     request.cancel_reason = reason[:255]
     request.save(update_fields=["status", "cancelled_at", "cancel_reason", "updated_at"])
     _audit(AuditAction.APPROVAL_CANCELLED, request, actor, audit_context, reason=reason)
+    triggers.approval_withdrawn(request, actor=actor, reason=reason)
 
 
 @transaction.atomic

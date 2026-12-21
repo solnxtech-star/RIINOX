@@ -54,6 +54,7 @@ def notify(
     dedupe_key: str = "",
     dedupe_hours: int = 24,
     group_item: str = "",
+    only_extra_users: bool = False,
 ) -> None:
     """`group_item` identifies the occurrence inside a grouped event (e.g. branch:product)."""
     if event not in EVENTS:
@@ -63,6 +64,7 @@ def notify(
         event=event, organization=organization, title=title, message=message, location=location,
         reference=reference, link=link, data=data or {}, extra_users=tuple(extra_users),
         exclude_user=exclude_user, dedupe_key=dedupe_key, dedupe_hours=dedupe_hours, group_item=group_item,
+        only_extra_users=only_extra_users,
     )
     transaction.on_commit(lambda: _deliver_safely(payload))
 
@@ -77,12 +79,14 @@ def _deliver_safely(payload: dict[str, Any]) -> None:
         )
 
 
-def recipient_memberships(setting, organization, *, location=None, extra_users=(), exclude_user=None):
+def recipient_memberships(setting, organization, *, location=None, extra_users=(), exclude_user=None,
+                          only_extra_users: bool = False):
     """Active memberships that should get this event (one per user), with user and role loaded."""
     from core.applications.users.models import Membership
 
     memberships = Membership.objects.effective().filter(organization=organization, user__is_active=True)
-    by_role = Q(role__in=setting.roles) if setting.roles else Q(pk__in=[])
+    # only_extra_users: the trigger already knows who must act (e.g. who may approve a request).
+    by_role = Q(role__in=setting.roles) if setting.roles and not only_extra_users else Q(pk__in=[])
     extra_ids = [user.pk for user in extra_users if user is not None]
     memberships = memberships.filter(by_role | Q(user_id__in=extra_ids))
     if setting.spec.branch_scoped and location is not None:
@@ -175,7 +179,8 @@ def _upsert_group(spec, user, fields: dict, group_item: str):
 
 
 def deliver(*, event, organization, title, message, location, reference, link, data,
-            extra_users, exclude_user, dedupe_key, dedupe_hours, group_item: str = "") -> int:
+            extra_users, exclude_user, dedupe_key, dedupe_hours, group_item: str = "",
+            only_extra_users: bool = False) -> int:
     """Synchronous delivery (used by notify() after commit, and by scheduled jobs). Returns recipients."""
     # A repeat (e.g. a product that stays low on every sale) is dropped before the settings and
     # recipient queries below. The real claim is still _claim_dedupe, so behaviour is unchanged.
@@ -185,7 +190,7 @@ def deliver(*, event, organization, title, message, location, reference, link, d
     if not setting.enabled or not (setting.in_app or setting.email):
         return 0
     memberships = recipient_memberships(setting, organization, location=location, extra_users=extra_users,
-                                        exclude_user=exclude_user)
+                                        exclude_user=exclude_user, only_extra_users=only_extra_users)
     if not memberships or not _claim_dedupe(organization, event, dedupe_key, dedupe_hours):
         return 0
 

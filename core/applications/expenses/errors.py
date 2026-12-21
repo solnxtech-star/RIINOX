@@ -17,6 +17,12 @@ class ExpenseNotEditable(DomainError):
     status_code = status.HTTP_409_CONFLICT
 
 
+class ExpenseEditNotAllowed(DomainError):
+    code = "EXPENSE_EDIT_NOT_ALLOWED"
+    default_message = "Only the person who recorded this expense, or an Owner or Administrator, can edit it."
+    status_code = status.HTTP_403_FORBIDDEN
+
+
 class ExpenseDateInFuture(DomainError):
     code = "EXPENSE_DATE_IN_FUTURE"
     default_message = "An expense can't be dated in the future."

@@ -198,6 +198,77 @@ def return_decided(sale_return, *, actor, approved: bool) -> None:
            data={"sale_return_id": str(sale_return.pk), "decision": verb})
 
 
+def payment_reversed(receipt, invoice, *, actor, reason: str) -> None:
+    """A recorded customer payment was reversed (a transfer that never landed, a failed POS payment)."""
+    organization = invoice.organization
+    method = receipt.payment.get_method_display() if receipt.payment_id else ""
+    notify(ev.FAILED_TRANSACTION, organization, title="Payment reversed",
+           message=(f"{_name(actor)} reversed a {method + ' ' if method else ''}payment of "
+                    f"{_money(receipt.amount, organization)} on invoice {invoice.invoice_number}"
+                    f"{f' ({invoice.customer.name})' if invoice.customer_id else ''}. Reason: {reason}"),
+           location=invoice.warehouse, reference=receipt, exclude_user=actor,
+           link={"resource": "invoices", "query": {"id": str(invoice.pk)}},
+           data={"invoice_id": str(invoice.pk), "receipt_number": receipt.receipt_number,
+                 "amount": str(receipt.amount), "reason": reason})
+
+
+# --------------------------------------------------------------------------- #
+# Approval requests (purchase orders, credit-limit overrides, discounts)
+# --------------------------------------------------------------------------- #
+def _approval_subject(request) -> str:
+    organization = request.organization
+    amount = _money(request.amount, organization)
+    details = request.details or {}
+    branch = getattr(request.warehouse, "name", "")
+    at = f" at {branch}" if branch else ""
+    if request.action == "purchase_order":
+        supplier = details.get("supplier")
+        return (f"purchase order {details.get('purchase_number', '')} "
+                f"({amount}{f', {supplier}' if supplier else ''})").replace("  ", " ")
+    if request.action == "invoice.credit_override":
+        customer = details.get("customer_name") or "a customer"
+        return f"a {amount} credit sale to {customer} over their credit limit{at}"
+    return f"a {amount} discount{at}"
+
+
+def _approval_link(request) -> dict:
+    return {"resource": "approvals", "query": {"id": str(request.pk)}}
+
+
+def approval_requested(request) -> None:
+    """Tell the people who may decide it. The group link opens the Approvals screen."""
+    from core.applications.approvals.services import deciders
+
+    notify(ev.PENDING_APPROVAL, request.organization, title="Waiting for your approval",
+           message=f"{_name(request.requested_by)} asks you to approve {_approval_subject(request)}.",
+           location=request.warehouse, reference=request, link=_approval_link(request),
+           extra_users=deciders(request), only_extra_users=True, exclude_user=request.requested_by,
+           data={"approval_id": str(request.pk), "action": request.action, "amount": str(request.amount)},
+           group_item=_key(request.pk))
+
+
+def approval_withdrawn(request, *, actor, reason: str = "") -> None:
+    """Not grouped, so it never counts as another request waiting."""
+    from core.applications.approvals.services import deciders
+
+    notify(ev.PENDING_APPROVAL, request.organization, title="Approval request withdrawn",
+           message=f"The request to approve {_approval_subject(request)} was withdrawn. No action needed. {reason}".strip(),
+           location=request.warehouse, reference=request, link=_approval_link(request),
+           extra_users=deciders(request), only_extra_users=True, exclude_user=actor,
+           data={"approval_id": str(request.pk), "action": request.action, "decision": "cancelled"})
+
+
+def approval_decided(request, *, actor, approved: bool) -> None:
+    verb = "approved" if approved else "rejected"
+    why = "" if approved else f" Reason: {request.rejection_reason}"
+    after = " Use it within 24 hours." if approved and request.action != "purchase_order" else ""
+    notify(ev.APPROVAL_DECISION, request.organization, title=f"Request {verb}",
+           message=f"{_name(actor)} {verb} {_approval_subject(request)}.{why}{after}",
+           location=request.warehouse, reference=request, link=_approval_link(request),
+           extra_users=[request.requested_by] if request.requested_by_id else [], exclude_user=actor,
+           data={"approval_id": str(request.pk), "action": request.action, "decision": verb})
+
+
 def import_finished(job) -> None:
     """A background import ended (completed or failed). Only its starter is told."""
     if job.created_by_id is None:

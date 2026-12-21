@@ -172,6 +172,9 @@ def reverse_invoice_payment(
         },
         context=audit_context,
     )
+    from core.applications.notification import triggers
+
+    triggers.payment_reversed(receipt, invoice, actor=actor, reason=reason)
     return receipt
 
 
